@@ -7,7 +7,7 @@ from psycopg import AsyncConnection
 from latch.core.events import ActionPlanned, ActionSettled, Event, RunFinished, RunStarted
 from latch.core.state import apply, fold
 from latch.store.database import LOCAL
-from latch.store.runs import append, history, start
+from latch.store.runs import append, history, oldest_unfinished, start
 
 STARTED = RunStarted(agent="support", task="My mug arrived broken")
 PLANNED = ActionPlanned(action_id="a1", tool="look_up_order", arguments={"order": 1042})
@@ -138,3 +138,16 @@ async def test_a_new_worker_knows_what_the_old_one_knew(
 
         assert fold(await history(database, run_id)) == known
         assert (await saved(database))[0][0] == known.status
+
+
+async def test_finds_the_oldest_unfinished_run(database: AsyncConnection) -> None:
+    first, second = await start(database, STARTED), await start(database, STARTED)
+    # Postgres may return rows in any order. This makes it start with the second run.
+    await database.execute("UPDATE runs SET agent = agent WHERE id = %s", [first])
+    await database.execute("UPDATE events SET at = at WHERE run_id = %s", [first])
+
+    assert await oldest_unfinished(database) == (first, "support")
+    await append(database, first, FINISHED, "done")
+    assert await oldest_unfinished(database) == (second, "support")
+    await append(database, second, FINISHED, "done")
+    assert await oldest_unfinished(database) is None

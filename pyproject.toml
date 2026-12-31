@@ -47,6 +47,7 @@ typeCheckingMode = "strict"
 asyncio_mode = "auto" # lets a test be an async function
 asyncio_default_fixture_loop_scope = "function" # every test starts fresh
 testpaths = ["tests"]
+pythonpath = ["."] # lets a test import from examples
 
 [tool.importlinter]
 root_package = "latch"
