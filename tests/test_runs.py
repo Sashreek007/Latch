@@ -116,6 +116,7 @@ async def test_history_gives_the_events_back_in_order(
     # Postgres may return rows in any order. This makes it start with event 2.
     await database.execute("UPDATE events SET at = now() WHERE seq = 1")
     await database.execute("SET enable_indexscan = off")
+    await database.execute("SET enable_bitmapscan = off")
 
     assert await history(database, run_id) == [STARTED, PLANNED, SETTLED, FINISHED]
 
