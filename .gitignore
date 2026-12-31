@@ -1,18 +1,11 @@
-node_modules/
-dist/
-coverage/
-*.tsbuildinfo
-
-# Local secrets. The example file is tracked; the real one never is.
+# Local secrets.
 .env
-.env.*
-!.env.example
 
-# CDK synthesis output
-cdk.out/
+# Made by Python and uv.
+.venv/
+__pycache__/
 
-# Local agent working files
-CLAUDE.md
-.claude/
+# Personal learning notes. Kept local, never committed.
+learning/
 
 .DS_Store
