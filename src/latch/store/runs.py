@@ -1,13 +1,11 @@
 """Saves runs and what happened in them."""
 
-from typing import Literal
 from uuid import UUID, uuid4
 
 from psycopg import AsyncConnection
 
 from latch.core.events import Event, RunStarted, from_json, to_json
-
-Status = Literal["ready", "done"]
+from latch.core.state import Status
 
 
 async def start(connection: AsyncConnection, started: RunStarted) -> UUID:
