@@ -4,18 +4,18 @@ An event says what already happened, so it never changes. A run's list of events
 """
 
 from collections.abc import Mapping
-from typing import Literal
+from typing import Annotated, Literal
 
-from pydantic import BaseModel, JsonValue
+from pydantic import BaseModel, Field, JsonValue, TypeAdapter
 
 
-class RunStarted(BaseModel, frozen=True):
+class RunStarted(BaseModel, frozen=True, extra="forbid"):
     type: Literal["run_started"] = "run_started"
     agent: str
     task: str
 
 
-class ActionPlanned(BaseModel, frozen=True):
+class ActionPlanned(BaseModel, frozen=True, extra="forbid", allow_inf_nan=False):
     """The next action is chosen. Nothing has been sent yet."""
 
     type: Literal["action_planned"] = "action_planned"
@@ -24,7 +24,7 @@ class ActionPlanned(BaseModel, frozen=True):
     arguments: Mapping[str, JsonValue]
 
 
-class ActionSettled(BaseModel, frozen=True):
+class ActionSettled(BaseModel, frozen=True, extra="forbid"):
     """We know for certain how an action ended."""
 
     type: Literal["action_settled"] = "action_settled"
@@ -33,10 +33,22 @@ class ActionSettled(BaseModel, frozen=True):
     result: str
 
 
-class RunFinished(BaseModel, frozen=True):
+class RunFinished(BaseModel, frozen=True, extra="forbid"):
     type: Literal["run_finished"] = "run_finished"
     answer: str
 
 
 # One of these. A new kind of event has to be added here too.
 Event = RunStarted | ActionPlanned | ActionSettled | RunFinished
+
+# Looks at `type` first, to know which kind of event to make.
+_reader: TypeAdapter[Event] = TypeAdapter(Annotated[Event, Field(discriminator="type")])
+
+
+def to_json(event: Event) -> str:
+    return event.model_dump_json()
+
+
+def from_json(text: str) -> Event:
+    """Raises a ValidationError if the text isn't exactly one of the events."""
+    return _reader.validate_json(text)
