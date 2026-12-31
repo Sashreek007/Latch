@@ -36,3 +36,7 @@ class ActionSettled(BaseModel, frozen=True):
 class RunFinished(BaseModel, frozen=True):
     type: Literal["run_finished"] = "run_finished"
     answer: str
+
+
+# One of these. A new kind of event has to be added here too.
+Event = RunStarted | ActionPlanned | ActionSettled | RunFinished
