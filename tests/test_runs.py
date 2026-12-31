@@ -3,64 +3,103 @@ from uuid import UUID, uuid4
 
 import pytest
 from psycopg import AsyncConnection
-from psycopg.errors import UntranslatableCharacter
 
-from latch.core.events import ActionPlanned, ActionSettled, RunFinished, RunStarted
+from latch.core.events import ActionPlanned, ActionSettled, Event, RunFinished, RunStarted
 from latch.store.database import LOCAL
-from latch.store.runs import append
+from latch.store.runs import append, start
 
 STARTED = RunStarted(agent="support", task="My mug arrived broken")
+PLANNED = ActionPlanned(action_id="a1", tool="look_up_order", arguments={"order": 1042})
+FINISHED = RunFinished(answer="A new mug is on its way.")
 
 
 @pytest.fixture
 async def run_id(database: AsyncConnection) -> UUID:
-    """A run without any events."""
-    run_id = uuid4()
-    await database.execute(
-        "INSERT INTO runs (id, agent, status) VALUES (%s, 'support', 'ready')", [run_id]
+    """A run that has just started."""
+    return await start(database, STARTED)
+
+
+async def saved(database: AsyncConnection) -> list[tuple[str, int, str]]:
+    """The run's status and next number, once for each of its events."""
+    cursor = await database.execute(
+        "SELECT status, next_seq, type FROM runs LEFT JOIN events ON run_id = id ORDER BY seq"
     )
-    return run_id
+    return await cursor.fetchall()
 
 
-async def test_numbers_the_events(database: AsyncConnection, run_id: UUID) -> None:
-    assert await append(database, run_id, STARTED) == 1
-    assert await append(database, run_id, RunFinished(answer="Done.")) == 2
+async def test_starts_with_one_event(database: AsyncConnection) -> None:
+    await start(database, STARTED)
+
+    assert await saved(database) == [("ready", 2, "run_started")]
+
+
+async def test_saves_the_event_and_the_status(database: AsyncConnection, run_id: UUID) -> None:
+    assert await append(database, run_id, PLANNED, "ready") == 2
+    assert await append(database, run_id, FINISHED, "done") == 3
+
+    assert await saved(database) == [
+        ("done", 4, "run_started"),
+        ("done", 4, "action_planned"),
+        ("done", 4, "run_finished"),
+    ]
+
+
+async def test_leaves_other_runs_alone(database: AsyncConnection, run_id: UUID) -> None:
+    other = await start(database, STARTED)
+    await append(database, run_id, FINISHED, "done")
+
+    cursor = await database.execute("SELECT status, next_seq FROM runs WHERE id = %s", [other])
+    assert await cursor.fetchone() == ("ready", 2)
 
 
 async def test_many_writers_never_share_a_number(database: AsyncConnection, run_id: UUID) -> None:
-    async def write(answer: str) -> int:
+    async def write() -> int:
         name = database.info.dbname
         async with await AsyncConnection.connect(LOCAL, dbname=name, autocommit=True) as mine:
-            return await append(mine, run_id, RunFinished(answer=answer))
+            return await append(mine, run_id, PLANNED, "ready")
 
-    numbers = await asyncio.gather(*(write(f"Writer {n}") for n in range(10)))
+    numbers = await asyncio.gather(*(write() for _ in range(10)))
 
-    assert sorted(numbers) == list(range(1, 11))
+    assert sorted(numbers) == list(range(2, 12))
 
 
 async def test_needs_a_run(database: AsyncConnection) -> None:
     with pytest.raises(LookupError):
-        await append(database, uuid4(), STARTED)
+        await append(database, uuid4(), PLANNED, "ready")
 
 
 @pytest.mark.parametrize("odd", ["\x00", "\ud83d"], ids=["zero", "half an emoji"])
 async def test_a_result_with_an_odd_character_can_be_saved(
     database: AsyncConnection, run_id: UUID, odd: str
 ) -> None:
-    await append(
-        database, run_id, ActionSettled(action_id="a1", outcome="happened", result=f"a{odd}b")
-    )
+    settled = ActionSettled(action_id="a1", outcome="happened", result=f"a{odd}b")
+    await append(database, run_id, settled, "ready")
 
-    cursor = await database.execute("SELECT data ->> 'result' FROM events")
+    cursor = await database.execute("SELECT data ->> 'result' FROM events WHERE seq = 2")
     assert await cursor.fetchone() == ("a�b",)
 
 
-async def test_a_refused_event_does_not_use_up_a_number(
-    database: AsyncConnection, run_id: UUID
+def crash(event: Event) -> str:
+    raise RuntimeError(f"Crashed before {event.type} was saved")
+
+
+async def test_a_crash_between_the_two_saves_leaves_neither(
+    database: AsyncConnection, run_id: UUID, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    odd = ActionPlanned(action_id="a1", tool="write", arguments={"text": "\x00"})
+    monkeypatch.setattr("latch.store.runs.to_json", crash)
 
-    with pytest.raises(UntranslatableCharacter):
-        await append(database, run_id, odd)
+    with pytest.raises(RuntimeError):
+        await append(database, run_id, FINISHED, "done")
 
-    assert await append(database, run_id, STARTED) == 1
+    assert await saved(database) == [("ready", 2, "run_started")]
+
+
+async def test_a_crash_while_starting_leaves_no_run(
+    database: AsyncConnection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("latch.store.runs.to_json", crash)
+
+    with pytest.raises(RuntimeError):
+        await start(database, STARTED)
+
+    assert await saved(database) == []
