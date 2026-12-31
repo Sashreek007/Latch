@@ -6,13 +6,12 @@ It's being rebuilt in Python. So far there's one command, `uv run latch --versio
 
 ## Working on it
 
-You need [uv](https://docs.astral.sh/uv/). It installs Python and the libraries by itself.
+You need [uv](https://docs.astral.sh/uv/), which installs Python and the libraries by itself, and [Docker](https://docs.docker.com/get-started/get-docker/) for the database.
 
 ```bash
-scripts/check.sh
+docker compose up --wait   # start Postgres
+scripts/check.sh           # check the style, the types and which folder uses which
 ```
-
-This checks the style, the types and which folder uses which.
 
 ## License
 
