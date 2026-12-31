@@ -1,5 +1,6 @@
 """Where a run is now. It follows from the run's events, so it can always be worked out again."""
 
+from collections.abc import Iterable
 from dataclasses import dataclass, replace
 from typing import Literal
 
@@ -29,3 +30,11 @@ def apply(state: RunState, event: Event) -> RunState:
             return replace(state, open_action=None, steps=state.steps + 1, last_result=event.result)
         case RunFinished():
             return replace(state, status="done")
+
+
+def fold(events: Iterable[Event]) -> RunState:
+    """Where the run is after all of these events."""
+    state = RunState()
+    for event in events:
+        state = apply(state, event)
+    return state

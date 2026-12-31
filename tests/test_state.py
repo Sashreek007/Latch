@@ -4,9 +4,12 @@ from typing import Literal
 import pytest
 
 from latch.core.events import ActionPlanned, ActionSettled, RunFinished, RunStarted
-from latch.core.state import RunState, apply
+from latch.core.state import RunState, apply, fold
 
+STARTED = RunStarted(agent="support", task="My mug arrived broken")
 PLANNED = ActionPlanned(action_id="a2", tool="refund", arguments={"order": 1042})
+SETTLED = ActionSettled(action_id="a2", outcome="happened", result="Refunded")
+FINISHED = RunFinished(answer="You got your money back.")
 
 
 def test_nobody_can_change_a_state() -> None:
@@ -17,9 +20,7 @@ def test_nobody_can_change_a_state() -> None:
 
 
 def test_a_started_run_is_ready() -> None:
-    started = RunStarted(agent="support", task="My mug arrived broken")
-
-    assert apply(RunState(), started) == RunState(status="ready")
+    assert apply(RunState(), STARTED) == RunState(status="ready")
 
 
 def test_a_planned_action_is_in_progress() -> None:
@@ -43,6 +44,14 @@ def test_a_settled_action_is_a_finished_step(
 def test_a_finished_run_is_done() -> None:
     before = RunState(steps=2, last_result="Refunded")
 
-    assert apply(before, RunFinished(answer="You got your money back.")) == RunState(
-        status="done", steps=2, last_result="Refunded"
-    )
+    assert apply(before, FINISHED) == RunState(status="done", steps=2, last_result="Refunded")
+
+
+def test_fold_goes_through_all_the_events() -> None:
+    events = [STARTED, PLANNED, SETTLED, FINISHED]
+
+    assert fold(events) == RunState(status="done", steps=1, last_result="Refunded")
+
+
+def test_fold_shows_what_was_in_progress() -> None:
+    assert fold([STARTED, PLANNED]) == RunState(open_action=PLANNED)
