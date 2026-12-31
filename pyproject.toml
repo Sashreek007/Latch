@@ -16,3 +16,20 @@ latch = "latch.cli.app:app"
 [build-system]
 requires = ["uv_build>=0.9.3,<0.10"]
 build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "ruff>=0.17.8",
+]
+
+[tool.ruff]
+line-length = 100
+
+[tool.ruff.lint]
+select = [
+    "E",  # layout mistakes
+    "F",  # names that don't exist, or that nothing uses
+    "I",  # imports in one fixed order
+    "B",  # code that runs but is probably a bug
+    "UP", # old ways of writing Python
+]
