@@ -1,6 +1,10 @@
 # Local secrets.
 .env
 
+# Made by Python and uv.
+.venv/
+__pycache__/
+
 # Personal learning notes. Kept local, never committed.
 learning/
 

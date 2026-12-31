@@ -1,0 +1,13 @@
+[project]
+name = "latch"
+version = "0.1.0"
+description = "Runs AI agents that survive crashes without doing the same thing twice."
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.13"
+dependencies = []
+
+[build-system]
+requires = ["uv_build>=0.9.3,<0.10"]
+build-backend = "uv_build"
