@@ -17,7 +17,7 @@ async def connection() -> AsyncIterator[AsyncConnection]:
     name = f"test_{uuid4().hex}"
     async with await AsyncConnection.connect(LOCAL, autocommit=True) as server:
         await server.execute(SQL("CREATE DATABASE {}").format(Identifier(name)))
-        async with await AsyncConnection.connect(LOCAL, dbname=name) as connection:
+        async with await AsyncConnection.connect(LOCAL, dbname=name, autocommit=True) as connection:
             yield connection
         await server.execute(SQL("DROP DATABASE {} WITH (FORCE)").format(Identifier(name)))
 

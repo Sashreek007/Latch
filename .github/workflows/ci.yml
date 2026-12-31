@@ -1,7 +1,8 @@
 # On every push: the same checks and tests you run on your own computer.
 name: CI
 
-on: push
+# A push checks the branch. A pull request checks the branch merged into its target.
+on: [push, pull_request]
 
 permissions:
   contents: read # it can read the code, and change nothing
