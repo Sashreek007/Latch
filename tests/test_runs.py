@@ -5,6 +5,7 @@ import pytest
 from psycopg import AsyncConnection
 
 from latch.core.events import ActionPlanned, ActionSettled, Event, RunFinished, RunStarted
+from latch.core.state import apply, fold
 from latch.store.database import LOCAL
 from latch.store.runs import append, history, start
 
@@ -124,3 +125,16 @@ async def test_history_gives_the_events_back_in_order(
 async def test_history_needs_a_run(database: AsyncConnection) -> None:
     with pytest.raises(LookupError):
         await history(database, uuid4())
+
+
+async def test_a_new_worker_knows_what_the_old_one_knew(
+    database: AsyncConnection, run_id: UUID
+) -> None:
+    known = fold([STARTED])
+
+    for event in (PLANNED, SETTLED, FINISHED):
+        known = apply(known, event)
+        await append(database, run_id, event, known.status)
+
+        assert fold(await history(database, run_id)) == known
+        assert (await saved(database))[0][0] == known.status
