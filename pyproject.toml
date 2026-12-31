@@ -19,6 +19,7 @@ build-backend = "uv_build"
 
 [dependency-groups]
 dev = [
+    "pyright>=1.1.414",
     "ruff>=0.17.8",
 ]
 
@@ -33,3 +34,6 @@ select = [
     "B",  # code that runs but is probably a bug
     "UP", # old ways of writing Python
 ]
+
+[tool.pyright]
+typeCheckingMode = "strict"
