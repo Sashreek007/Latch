@@ -6,10 +6,11 @@ from psycopg import AsyncConnection
 
 from latch.core.events import ActionPlanned, ActionSettled, Event, RunFinished, RunStarted
 from latch.store.database import LOCAL
-from latch.store.runs import append, start
+from latch.store.runs import append, history, start
 
 STARTED = RunStarted(agent="support", task="My mug arrived broken")
 PLANNED = ActionPlanned(action_id="a1", tool="look_up_order", arguments={"order": 1042})
+SETTLED = ActionSettled(action_id="a1", outcome="happened", result="A blue mug")
 FINISHED = RunFinished(answer="A new mug is on its way.")
 
 
@@ -103,3 +104,22 @@ async def test_a_crash_while_starting_leaves_no_run(
         await start(database, STARTED)
 
     assert await saved(database) == []
+
+
+async def test_history_gives_the_events_back_in_order(
+    database: AsyncConnection, run_id: UUID
+) -> None:
+    await append(database, await start(database, STARTED), FINISHED, "done")  # another run
+    await append(database, run_id, PLANNED, "ready")
+    await append(database, run_id, SETTLED, "ready")
+    await append(database, run_id, FINISHED, "done")
+    # Postgres may return rows in any order. This makes it start with event 2.
+    await database.execute("UPDATE events SET at = now() WHERE seq = 1")
+    await database.execute("SET enable_indexscan = off")
+
+    assert await history(database, run_id) == [STARTED, PLANNED, SETTLED, FINISHED]
+
+
+async def test_history_needs_a_run(database: AsyncConnection) -> None:
+    with pytest.raises(LookupError):
+        await history(database, uuid4())

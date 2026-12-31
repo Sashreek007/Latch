@@ -5,7 +5,7 @@ from uuid import UUID, uuid4
 
 from psycopg import AsyncConnection
 
-from latch.core.events import Event, RunStarted, to_json
+from latch.core.events import Event, RunStarted, from_json, to_json
 
 Status = Literal["ready", "done"]
 
@@ -40,3 +40,14 @@ async def append(connection: AsyncConnection, run_id: UUID, event: Event, status
             [run_id, seq, to_json(event)],
         )
     return seq
+
+
+async def history(connection: AsyncConnection, run_id: UUID) -> list[Event]:
+    """Everything that happened in the run, in order."""
+    cursor = await connection.execute(
+        "SELECT data::text FROM events WHERE run_id = %s ORDER BY seq", [run_id]
+    )
+    rows = await cursor.fetchall()
+    if not rows:
+        raise LookupError(f"There is no run {run_id}")
+    return [from_json(text) for (text,) in rows]
