@@ -19,6 +19,7 @@ build-backend = "uv_build"
 
 [dependency-groups]
 dev = [
+    "import-linter>=2.18",
     "pyright>=1.1.414",
     "ruff>=0.17.8",
 ]
@@ -37,3 +38,18 @@ select = [
 
 [tool.pyright]
 typeCheckingMode = "strict"
+
+[tool.importlinter]
+root_package = "latch"
+
+[[tool.importlinter.contracts]]
+name = "A folder may only use the ones below it"
+type = "layers"
+containers = ["latch"]
+layers = [
+    "cli",
+    "worker",
+    "store | tools | models",
+    "core",
+]
+exhaustive = true
