@@ -3,16 +3,26 @@
 An event says what already happened, so it never changes. A run's list of events only grows.
 """
 
+import re
 from collections.abc import Mapping
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, Field, JsonValue, TypeAdapter
+from pydantic import AfterValidator, BaseModel, Field, JsonValue, TypeAdapter
+
+
+def _storable(text: str) -> str:
+    """Puts a � where Postgres can't store the character: a zero, or half of an emoji."""
+    return re.sub(r"[\x00\ud800-\udfff]", "�", text)
+
+
+# Text from outside. Saving it must never fail, because what it says already happened.
+Text = Annotated[str, AfterValidator(_storable)]
 
 
 class RunStarted(BaseModel, frozen=True, extra="forbid"):
     type: Literal["run_started"] = "run_started"
     agent: str
-    task: str
+    task: Text
 
 
 class ActionPlanned(BaseModel, frozen=True, extra="forbid", allow_inf_nan=False):
@@ -30,12 +40,12 @@ class ActionSettled(BaseModel, frozen=True, extra="forbid"):
     type: Literal["action_settled"] = "action_settled"
     action_id: str
     outcome: Literal["happened", "did_not_happen", "refused"]
-    result: str
+    result: Text
 
 
 class RunFinished(BaseModel, frozen=True, extra="forbid"):
     type: Literal["run_finished"] = "run_finished"
-    answer: str
+    answer: Text
 
 
 # One of these. A new kind of event has to be added here too.
