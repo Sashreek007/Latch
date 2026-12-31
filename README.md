@@ -11,6 +11,7 @@ You need [uv](https://docs.astral.sh/uv/), which installs Python and the librari
 ```bash
 docker compose up --wait   # start Postgres
 scripts/check.sh           # check the style, the types and which folder uses which
+uv run pytest              # run the tests
 ```
 
 ## License
