@@ -1,0 +1,61 @@
+import json
+
+import pytest
+from pydantic import ValidationError
+
+from latch.core.events import (
+    ActionPlanned,
+    ActionSettled,
+    Event,
+    RunFinished,
+    RunStarted,
+    from_json,
+    to_json,
+)
+
+STARTED = RunStarted(agent="support", task="My mug arrived broken")
+EVENTS = [
+    STARTED,
+    ActionPlanned(action_id="a1", tool="look_up_order", arguments={"order": 1042}),
+    ActionPlanned(action_id="a2", tool="odd", arguments={"a": [1.5, None, {"b": True}]}),
+    ActionSettled(action_id="a1", outcome="happened", result='He said "thanks" 💙\n'),
+    RunFinished(answer=""),
+]
+
+
+@pytest.mark.parametrize("event", EVENTS)
+def test_comes_back_from_json_the_same(event: Event) -> None:
+    assert from_json(to_json(event)) == event
+
+
+@pytest.mark.parametrize("event", EVENTS)
+def test_refuses_an_extra_field(event: Event) -> None:
+    text = json.dumps({**event.model_dump(), "mood": "good"})
+
+    with pytest.raises(ValidationError):
+        from_json(text)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        pytest.param('{"type": "run_paused"}', id="unknown event"),
+        pytest.param('{"agent": "support", "task": "Help"}', id="no type"),
+        pytest.param('{"type": "run_started", "agent": "support"}', id="missing field"),
+        pytest.param('{"type": "run_finished", "answer": 7}', id="wrong type"),
+        pytest.param('{"type": "run_fini', id="cut off"),
+    ],
+)
+def test_refuses_bad_json(text: str) -> None:
+    with pytest.raises(ValidationError):
+        from_json(text)
+
+
+def test_refuses_a_number_that_json_cannot_hold() -> None:
+    with pytest.raises(ValidationError):
+        ActionPlanned(action_id="a1", tool="refund", arguments={"amount": float("nan")})
+
+
+def test_cannot_be_changed() -> None:
+    with pytest.raises(ValidationError):
+        STARTED.task = "Something else"  # pyright: ignore[reportAttributeAccessIssue]
