@@ -45,6 +45,7 @@ typeCheckingMode = "strict"
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto" # lets a test be an async function
+asyncio_default_fixture_loop_scope = "function" # every test starts fresh
 testpaths = ["tests"]
 
 [tool.importlinter]
