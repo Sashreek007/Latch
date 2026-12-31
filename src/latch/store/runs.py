@@ -49,3 +49,12 @@ async def history(connection: AsyncConnection, run_id: UUID) -> list[Event]:
     if not rows:
         raise LookupError(f"There is no run {run_id}")
     return [from_json(text) for (text,) in rows]
+
+
+async def oldest_unfinished(connection: AsyncConnection) -> tuple[UUID, str] | None:
+    """The id and the agent of the run that has waited longest."""
+    cursor = await connection.execute(
+        "SELECT id, agent FROM runs JOIN events ON run_id = id AND seq = 1"
+        " WHERE status <> 'done' ORDER BY at LIMIT 1"
+    )
+    return await cursor.fetchone()

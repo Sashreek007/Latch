@@ -2,15 +2,24 @@
 
 Latch runs AI agents that survive crashes without doing the same thing twice.
 
-It's being rebuilt in Python, and it can't run an agent yet. The first version, in TypeScript, is saved under the tag [`typescript-version`](https://github.com/Sashreek007/Latch/tree/typescript-version).
+It's being rebuilt in Python. So far it can run one small example agent, with a model that follows a script. The first version, in TypeScript, is saved under the tag [`typescript-version`](https://github.com/Sashreek007/Latch/tree/typescript-version).
 
-## Working on it
+## Try it
 
 You need [uv](https://docs.astral.sh/uv/), which installs Python and the libraries by itself, and [Docker](https://docs.docker.com/get-started/get-docker/) for the database.
 
 ```bash
 docker compose up --wait   # start Postgres
 uv run latch migrate       # create the tables
+uv run latch start support "Where is order 1042?"
+uv run latch work          # press Ctrl-C halfway, then type it again
+```
+
+`uv run latch show` and the run's id prints everything that happened.
+
+## Working on it
+
+```bash
 scripts/check.sh           # check the style, the types and which folder uses which
 uv run pytest              # run the tests
 ```

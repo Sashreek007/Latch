@@ -20,14 +20,19 @@ class Agent:
     tools: Mapping[str, Callable[..., Awaitable[str]]]
 
 
-async def work(connection: AsyncConnection, agent: Agent, run_id: UUID) -> None:
-    """Goes on until the run is done."""
-    while await step(connection, agent, run_id):
-        pass
+async def work(
+    connection: AsyncConnection,
+    agent: Agent,
+    run_id: UUID,
+    saved: Callable[[int, Event], None],
+) -> None:
+    """Goes on until the run is done. Calls `saved` for each event, with its number."""
+    while done := await step(connection, agent, run_id):
+        saved(*done)
 
 
-async def step(connection: AsyncConnection, agent: Agent, run_id: UUID) -> bool:
-    """Does the next step and saves it. False means that there was nothing left to do."""
+async def step(connection: AsyncConnection, agent: Agent, run_id: UUID) -> tuple[int, Event] | None:
+    """Does the next step, saves it and gives it back. None means that the run is done."""
     events = await history(connection, run_id)
     state = fold(events)
 
@@ -40,10 +45,10 @@ async def step(connection: AsyncConnection, agent: Agent, run_id: UUID) -> bool:
         case Finish(answer):
             event = RunFinished(answer=answer)
         case None:
-            return False
+            return None
 
-    await append(connection, run_id, event, apply(state, event).status)
-    return True
+    number = await append(connection, run_id, event, apply(state, event).status)
+    return number, event
 
 
 async def do(agent: Agent, action: ActionPlanned, events: Sequence[Event]) -> str:
