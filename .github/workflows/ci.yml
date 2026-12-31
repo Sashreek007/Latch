@@ -1,66 +1,37 @@
+# On every push: the same checks and tests you run on your own computer.
 name: CI
 
-on:
-  push:
-  pull_request:
+on: push
+
+permissions:
+  contents: read # it can read the code, and change nothing
 
 jobs:
-  check:
-    runs-on: ubuntu-latest
-
-    services:
-      postgres:
-        image: pgvector/pgvector:pg17
-        env:
-          POSTGRES_USER: latch
-          POSTGRES_PASSWORD: latch
-          POSTGRES_DB: latch
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd "pg_isready -U latch -d latch"
-          --health-interval 2s
-          --health-timeout 3s
-          --health-retries 15
-
-    env:
-      DATABASE_URL: postgres://latch:latch@localhost:5432/latch
-
+  checks:
+    name: Checks
+    runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
-      - uses: pnpm/action-setup@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version-file: .nvmrc
-          cache: pnpm
+      - name: Download the project
+        uses: actions/checkout@v7
+      - name: Install uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - name: Install Python and the libraries
+        run: uv sync --locked
+      - name: Check the style, the types and the folder rules
+        run: scripts/check.sh
 
-      - run: pnpm install --frozen-lockfile
-      - run: pnpm lint
-      - run: pnpm typecheck
-      - run: pnpm migrate
-      - run: pnpm test
-
-  infra:
-    runs-on: ubuntu-latest
-
-    permissions:
-      id-token: write
-      contents: read
-
+  tests:
+    name: Tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5 # a stuck test shouldn't run for hours
     steps:
-      - uses: actions/checkout@v4
-      - uses: pnpm/action-setup@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version-file: .nvmrc
-          cache: pnpm
-
-      - run: pnpm install --frozen-lockfile
-
-      - uses: aws-actions/configure-aws-credentials@v4
-        with:
-          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
-          aws-region: us-west-2
-
-      - run: aws sts get-caller-identity
-      - run: pnpm --filter @latch/infra synth
+      - name: Download the project
+        uses: actions/checkout@v7
+      - name: Install uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - name: Install Python and the libraries
+        run: uv sync --locked
+      - name: Start Postgres
+        run: docker compose up --wait
+      - name: Run the tests
+        run: uv run pytest

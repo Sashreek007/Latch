@@ -1,0 +1,23 @@
+# The database, for working on Latch on your own computer.
+#
+#   docker compose up --wait   start it, and wait until it answers
+#   docker compose down        stop it, and keep the data
+
+services:
+  postgres:
+    image: postgres:17
+    environment:
+      POSTGRES_USER: latch
+      POSTGRES_PASSWORD: latch
+      POSTGRES_DB: latch
+    ports:
+      - "127.0.0.1:5432:5432" # only this computer can reach it
+    volumes:
+      - data:/var/lib/postgresql/data
+    healthcheck:
+      test: pg_isready --host 127.0.0.1 --username latch
+      interval: 1s
+      retries: 30
+
+volumes:
+  data:
