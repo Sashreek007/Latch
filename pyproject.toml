@@ -7,6 +7,7 @@ license = "MIT"
 license-files = ["LICENSE"]
 requires-python = ">=3.13"
 dependencies = [
+    "psycopg[binary]>=3.3.11",
     "typer>=0.35.0",
 ]
 
@@ -21,6 +22,8 @@ build-backend = "uv_build"
 dev = [
     "import-linter>=2.18",
     "pyright>=1.1.414",
+    "pytest>=9.2.0",
+    "pytest-asyncio>=1.5.0",
     "ruff>=0.17.8",
 ]
 
@@ -39,8 +42,13 @@ select = [
 [tool.pyright]
 typeCheckingMode = "strict"
 
+[tool.pytest.ini_options]
+asyncio_mode = "auto" # lets a test be an async function
+testpaths = ["tests"]
+
 [tool.importlinter]
 root_package = "latch"
+include_external_packages = true
 
 [[tool.importlinter.contracts]]
 name = "A folder may only use the ones below it"
@@ -53,3 +61,9 @@ layers = [
     "core",
 ]
 exhaustive = true
+
+[[tool.importlinter.contracts]]
+name = "core never touches the database, the network or the clock"
+type = "forbidden"
+source_modules = ["latch.core"]
+forbidden_modules = ["psycopg", "asyncio", "socket", "time"]
