@@ -16,7 +16,7 @@ from latch.cli.app import app
 from latch.core.events import RunStarted
 from latch.store.clock import PostgresClock
 from latch.store.database import LOCAL
-from latch.store.runs import start
+from latch.store.runs import overview, start
 
 TASK = "Where is order 1042?"
 LINES = """\
@@ -109,13 +109,13 @@ def test_says_when_the_lease_makes_no_sense(monkeypatch: pytest.MonkeyPatch, set
 async def test_carries_on_after_ctrl_c(
     database: AsyncConnection, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    now = await PostgresClock(database).now()
-    run_id = await start(database, RunStarted(agent="support", task=TASK), now)
+    clock = PostgresClock(database)
+    run_id = await start(database, RunStarted(agent="support", task=TASK), await clock.now())
 
     # The example's agent waits a second before it answers, so this stops it in the middle.
     monkeypatch.setenv("LATCH_AGENTS", "examples.support.agent")
     assert work(1) == [f"{str(run_id)[:8]}  {LINES[1]}"]
-    await database.execute("UPDATE runs SET lease_ends_at = now()")  # 30 seconds later
+    assert await overview(database, await clock.now()) == [(run_id, "support", 2, "ready")]
 
     monkeypatch.setenv("LATCH_AGENTS", "tests.quick")
     assert work(6) == [f"{str(run_id)[:8]}  {line}" for line in LINES[2:]]

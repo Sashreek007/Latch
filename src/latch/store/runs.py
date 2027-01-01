@@ -93,10 +93,14 @@ async def renew(
         raise LostLease(f"Another worker has run {run_id} now")
 
 
-async def put_back(connection: AsyncConnection, run_id: UUID, now: datetime) -> None:
-    """Gives the run back. It goes to the end of the line, so the others get their turn first."""
+async def put_back(connection: AsyncConnection, run_id: UUID, ticket: int, now: datetime) -> None:
+    """Gives the run back. It goes to the end of the line, so the others get their turn first.
+
+    Does nothing if another worker has the run.
+    """
     await connection.execute(
-        "UPDATE runs SET lease_ends_at = NULL, wake_at = %s WHERE id = %s", [now, run_id]
+        "UPDATE runs SET lease_ends_at = NULL, wake_at = %s WHERE id = %s AND ticket = %s",
+        [now, run_id, ticket],
     )
 
 

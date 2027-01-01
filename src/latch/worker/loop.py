@@ -46,26 +46,31 @@ async def take_a_turn(
     saved: Callable[[UUID, int, Event], None],
 ) -> bool:
     """Claims a run, does one step and puts it back. False means there was nothing to claim."""
-    claimed = await claim(connection, await clock.now(), lease)
-    if claimed is None:
-        return False
-
-    run_id, agent_name, ticket = claimed
-    agent = find_agent(agent_name)
+    claiming = asyncio.create_task(claim(connection, await clock.now(), lease))
     try:
+        claimed = await asyncio.shield(claiming)
+        if claimed is None:
+            return False
+
+        run_id, agent_name, ticket = claimed
+        agent = find_agent(agent_name)
         async with asyncio.TaskGroup() as tasks:
             heartbeat = tasks.create_task(keep_lease(connection, clock, lease, run_id, ticket))
             done = await step(connection, agent, run_id)
             heartbeat.cancel()
+        if done:
+            saved(run_id, *done)
+        await put_back(connection, run_id, ticket, await clock.now())
     except ExceptionGroup as group:
         error = group.exceptions[0]  # a TaskGroup wraps every error, so take it out again
         if isinstance(error, LostLease):
             return True  # the step was stopped, and the run is somebody else's problem now
         raise error from None
-
-    if done:
-        saved(run_id, *done)
-    await put_back(connection, run_id, await clock.now())
+    except asyncio.CancelledError:  # somebody pressed Ctrl-C
+        if claimed := await claiming:  # even if that was in the middle of the claim
+            run_id, _, ticket = claimed
+            await put_back(connection, run_id, ticket, await clock.now())
+        raise
     return True
 
 
@@ -97,7 +102,12 @@ async def step(connection: AsyncConnection, agent: Agent, run_id: UUID) -> tuple
         case None:
             return None
 
-    number = await append(connection, run_id, event, apply(state, event).status)
+    saving = asyncio.create_task(append(connection, run_id, event, apply(state, event).status))
+    try:
+        number = await asyncio.shield(saving)
+    except asyncio.CancelledError:
+        await saving  # Ctrl-C has to wait until this is saved
+        raise
     return number, event
 
 

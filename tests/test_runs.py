@@ -146,12 +146,12 @@ async def test_claims_the_run_that_has_waited_longest(database: AsyncConnection)
     await database.execute("UPDATE runs SET agent = agent WHERE id = %s", [first])
 
     assert await claim(database, after(2)) == (first, "support", 1)
-    await put_back(database, first, after(3))
+    await put_back(database, first, 1, after(3))
     assert await claim(database, after(4)) == (second, "refunds", 1)
     assert await claim(database, after(4)) == (first, "support", 2)
     assert await claim(database, after(4)) is None
 
-    await put_back(database, second, after(5))
+    await put_back(database, second, 1, after(5))
     assert await claim(database, after(6)) == (second, "refunds", 2)
     assert await claim(database, after(6)) is None  # the first one is still borrowed
 
@@ -187,6 +187,17 @@ async def test_cannot_renew_a_run_that_another_worker_has(
     with pytest.raises(LostLease):
         await renew(database, run_id, 1, after(81))
     await renew(database, run_id, 2, after(81))
+
+
+async def test_cannot_put_back_a_run_that_another_worker_has(
+    database: AsyncConnection, run_id: UUID
+) -> None:
+    await claim(database, NOON)
+    assert await claim(database, after(40)) == (run_id, "support", 2)
+
+    await put_back(database, run_id, 1, after(41))
+
+    assert await claim(database, after(41)) is None
 
 
 async def test_never_claims_a_run_that_is_done_or_asleep(database: AsyncConnection) -> None:

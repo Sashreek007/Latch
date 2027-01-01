@@ -10,6 +10,7 @@ from examples.support.tools import look_up_order
 from latch.core.events import ActionPlanned, ActionSettled, Event, RunFinished, RunStarted
 from latch.core.steps import MODEL, Answer, UseTool
 from latch.models.scripted import ScriptedModel
+from latch.store import runs
 from latch.store.runs import LEASE, claim, history, start
 from latch.worker.loop import Agent, step, take_a_turn, work
 from tests.helpers import NOON, PretendClock, after, another
@@ -180,6 +181,58 @@ async def test_stops_when_another_worker_has_the_run(database: AsyncConnection) 
 
     assert await history(database, run_id) == WHOLE_RUN[:4]  # it saved nothing
     assert await lease_ends_at(database) == after(70)  # and left the other one's lease alone
+
+
+async def test_ctrl_c_gives_the_run_back(database: AsyncConnection) -> None:
+    run_id = await start(database, STARTED, NOON)
+    waiting = asyncio.Event()
+
+    async def takes_forever(order: int) -> str:
+        waiting.set()
+        await asyncio.sleep(60)
+        return "This is too late"
+
+    agent = Agent("support", new_agent().model, {"look_up_order": takes_forever})
+    worker = asyncio.create_task(work(database, PretendClock(), LEASE, lambda name: agent, ignore))
+    async with asyncio.timeout(5):
+        await waiting.wait()
+        worker.cancel()  # this is what Ctrl-C does
+        with pytest.raises(asyncio.CancelledError):
+            await worker
+
+    assert await history(database, run_id) == WHOLE_RUN[:4]
+    assert await claim(database, NOON) is not None
+
+
+@pytest.mark.parametrize("moment", ["before", "after"])
+@pytest.mark.parametrize("slow", ["claim", "append", "put_back"])
+async def test_ctrl_c_can_come_at_any_moment(
+    database: AsyncConnection, monkeypatch: pytest.MonkeyPatch, slow: str, moment: str
+) -> None:
+    run_id = await start(database, STARTED, NOON)
+    now = asyncio.Event()
+    real = getattr(runs, slow)
+
+    async def slower(*arguments: object) -> object:
+        if moment == "before":
+            now.set()
+            await asyncio.sleep(0.02)
+        result = await real(*arguments)
+        now.set()
+        await asyncio.sleep(0.02)
+        return result
+
+    monkeypatch.setattr(f"latch.worker.loop.{slow}", slower)
+    worker = asyncio.create_task(work(database, PretendClock(), LEASE, new_agent, ignore))
+    async with asyncio.timeout(5):
+        await now.wait()
+        worker.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await worker
+
+    # A save that had begun is finished, and the run is free.
+    assert await history(database, run_id) == WHOLE_RUN[: 1 if slow == "claim" else 2]
+    assert await claim(database, NOON) is not None
 
 
 @pytest.mark.parametrize("saved", range(1, 9))
