@@ -47,6 +47,7 @@ class Do:
     """Do the action that was planned."""
 
     action: ActionPlanned
+    sent: bool  # a worker has already sent it, and nobody knows how that ended
 
 
 @dataclass(frozen=True)
@@ -64,7 +65,7 @@ def next_step(state: RunState) -> Plan | Do | Finish | Stop | None:
     if state.status != "ready":
         return None
     if state.open_action is not None:
-        return Do(state.open_action)
+        return Do(state.open_action, state.sent)
 
     plan = Plan(MODEL, {})
     if state.last_tool == MODEL and state.last_result is not None:

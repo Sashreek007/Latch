@@ -49,7 +49,7 @@ def test_start_work_and_show() -> None:
     run_id = latch("start", "support", TASK).output.strip()
     assert latch("show", run_id).output.splitlines() == LINES[:1]
 
-    assert work(7) == [f"{run_id[:8]}  {line}" for line in LINES[1:]]
+    assert work(10) == [f"{run_id[:8]}  {line}" for line in LINES[1:]]
     assert latch("show", run_id).output.splitlines() == LINES
 
 
@@ -57,11 +57,11 @@ def test_runs_lists_every_run() -> None:
     assert latch("runs").output == "0 of 0 done\n"
 
     first = latch("start", "support", TASK).output.strip()
-    work(7)
+    work(10)
     second = latch("start", "support", TASK).output.strip()
 
     assert latch("runs").output.splitlines() == [
-        f"{first}  support       done      at event 8",
+        f"{first}  support       done      at event 11",
         f"{second}  support       ready     at event 1",
         "1 of 2 done",
     ]
@@ -126,11 +126,27 @@ async def test_carries_on_after_ctrl_c(
 
     # The example's agent waits a second before it answers, so this stops it in the middle.
     monkeypatch.setenv("LATCH_AGENTS", "examples.support.agent")
-    assert work(1) == [f"{str(run_id)[:8]}  {LINES[1]}"]
-    assert await overview(database, await clock.now()) == [(run_id, "support", 2, "ready")]
+    assert work(2) == [f"{str(run_id)[:8]}  {line}" for line in LINES[1:3]]
+    assert await overview(database, await clock.now()) == [(run_id, "support", 3, "ready")]
 
     monkeypatch.setenv("LATCH_AGENTS", "tests.quick")
-    assert work(6) == [f"{str(run_id)[:8]}  {line}" for line in LINES[2:]]
+    assert work(8) == [f"{str(run_id)[:8]}  {line}" for line in LINES[3:]]
+
+
+def test_stops_when_nobody_reads_what_it_prints() -> None:
+    """Like `latch work | head -2`."""
+    latch("start", "support", TASK)
+    command = [Path(sys.executable).parent / "latch", "work"]
+    with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as worker:
+        assert worker.stdout is not None and worker.stderr is not None
+        for _ in range(2):
+            worker.stdout.readline()
+        worker.stdout.close()
+        try:
+            assert worker.wait(10) == 1
+            assert worker.stderr.read() == b""
+        finally:
+            worker.kill()  # if it didn't stop, the test shouldn't wait for it forever
 
 
 async def test_says_when_there_is_no_such_agent(
@@ -157,14 +173,14 @@ async def test_one_bad_run_does_not_stop_the_worker(
     bad = await start(database, RunStarted(agent="gone", task=TASK), await clock.now())
     good = await start(database, RunStarted(agent="support", task=TASK), await clock.now())
 
-    assert work(7) == [f"{str(good)[:8]}  {line}" for line in LINES[1:]]
+    assert work(10) == [f"{str(good)[:8]}  {line}" for line in LINES[1:]]
 
     assert capfd.readouterr().err == (
         f"{str(bad)[:8]}  Trying again in a minute."
         " LookupError: There is no agent 'gone', only: support\n"
     )
     assert sorted(await overview(database, await clock.now())) == sorted(
-        [(bad, "gone", 1, "asleep"), (good, "support", 8, "done")]
+        [(bad, "gone", 1, "asleep"), (good, "support", 11, "done")]
     )
 
 

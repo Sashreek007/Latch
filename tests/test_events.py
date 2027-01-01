@@ -5,6 +5,7 @@ from pydantic import ValidationError
 
 from latch.core.events import (
     ActionPlanned,
+    ActionSent,
     ActionSettled,
     Event,
     RunFinished,
@@ -19,6 +20,7 @@ EVENTS = [
     STARTED,
     ActionPlanned(action_id="a1", tool="look_up_order", arguments={"order": 1042}),
     ActionPlanned(action_id="a2", tool="odd", arguments={"a": [1.5, None, {"b": True}]}),
+    ActionSent(action_id="a1"),
     ActionSettled(action_id="a1", outcome="happened", result='He said "thanks" 💙\n'),
     RunFinished(answer=""),
     RunStopped(reason="It wasn't finished"),

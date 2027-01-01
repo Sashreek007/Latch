@@ -192,7 +192,7 @@ async def test_workers_carry_on_when_postgres_is_back(
     workers = await asyncio.gather(start_worker("tests.slow"), start_worker("tests.slow"))
     run_ids = await start_runs(database, 20)
     async with asyncio.timeout(20):
-        while sum(events for _, _, events, _ in await not_done(database)) < 80:  # half of them
+        while sum(events for _, _, events, _ in await not_done(database)) < 110:  # half of them
             await asyncio.sleep(0.01)
 
     await let_workers_in(database, False)

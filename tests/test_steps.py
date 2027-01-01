@@ -4,6 +4,7 @@ import pytest
 
 from latch.core.events import (
     ActionPlanned,
+    ActionSent,
     ActionSettled,
     Event,
     RunFinished,
@@ -30,8 +31,13 @@ def test_a_new_run_asks_the_model() -> None:
 
 
 def test_a_planned_action_gets_done() -> None:
-    assert next_step(fold([STARTED, ASK])) == Do(ASK)
-    assert next_step(fold([STARTED, *ended(ASK, WANTS_LOOK_UP), LOOK_UP])) == Do(LOOK_UP)
+    assert next_step(fold([STARTED, ASK])) == Do(ASK, sent=False)
+    asked = [STARTED, ASK, ActionSent(action_id="a1"), *ended(ASK, WANTS_LOOK_UP)[1:]]
+    assert next_step(fold([*asked, LOOK_UP])) == Do(LOOK_UP, sent=False)
+
+
+def test_the_next_worker_knows_that_an_action_was_sent() -> None:
+    assert next_step(fold([STARTED, ASK, ActionSent(action_id="a1")])) == Do(ASK, sent=True)
 
 
 def test_the_tool_the_model_wants_gets_planned() -> None:
@@ -77,7 +83,7 @@ def test_the_last_step_still_counts() -> None:
 
     # It's already planned, so we first have to know how it ends.
     planned = replace(AFTER_THE_MODEL, steps=50, open_action=LOOK_UP)
-    assert next_step(planned) == Do(LOOK_UP)
+    assert next_step(planned) == Do(LOOK_UP, sent=False)
 
 
 def test_a_stopped_run_has_nothing_left_to_do() -> None:

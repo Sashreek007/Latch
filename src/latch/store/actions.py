@@ -7,6 +7,7 @@ from psycopg import AsyncConnection
 from latch.core.actions import ActionStatus, WrongMove, before
 from latch.core.events import (
     ActionPlanned,
+    ActionSent,
     ActionSettled,
     Event,
     RunFinished,
@@ -24,6 +25,8 @@ async def update(connection: AsyncConnection, run_id: UUID, event: Event) -> Non
                 " VALUES (%s, %s, %s, 'planned')",
                 [run_id, action_id, tool],
             )
+        case ActionSent(action_id=action_id):
+            await move(connection, run_id, action_id, "sent")
         case ActionSettled(action_id=action_id):
             await move(connection, run_id, action_id, "settled")
         case RunStarted() | RunFinished() | RunStopped():

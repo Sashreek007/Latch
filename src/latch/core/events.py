@@ -46,6 +46,13 @@ class ActionPlanned(BaseModel, frozen=True, extra="forbid", allow_inf_nan=False)
     arguments: Arguments
 
 
+class ActionSent(BaseModel, frozen=True, extra="forbid"):
+    """The action is about to be sent. From now on it may have happened, even after a crash."""
+
+    type: Literal["action_sent"] = "action_sent"
+    action_id: str
+
+
 class ActionSettled(BaseModel, frozen=True, extra="forbid"):
     """We know for certain how an action ended."""
 
@@ -68,7 +75,7 @@ class RunStopped(BaseModel, frozen=True, extra="forbid"):
 
 
 # One of these. A new kind of event has to be added here too.
-Event = RunStarted | ActionPlanned | ActionSettled | RunFinished | RunStopped
+Event = RunStarted | ActionPlanned | ActionSent | ActionSettled | RunFinished | RunStopped
 
 # Looks at `type` first, to know which kind of event to make.
 _reader: TypeAdapter[Event] = TypeAdapter(Annotated[Event, Field(discriminator="type")])

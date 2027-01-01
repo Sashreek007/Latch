@@ -16,6 +16,7 @@ from psycopg.errors import UndefinedColumn, UndefinedTable
 
 from latch.core.events import (
     ActionPlanned,
+    ActionSent,
     ActionSettled,
     Event,
     RunFinished,
@@ -85,7 +86,11 @@ def start_a_worker() -> None:
     """Start a worker. It does one step of a run, then one of the next, until Ctrl-C."""
 
     def saved(run_id: UUID, number: int, event: Event) -> None:
-        typer.echo(f"{str(run_id)[:8]}  {describe(number, event)}")
+        try:
+            typer.echo(f"{str(run_id)[:8]}  {describe(number, event)}")
+        except BrokenPipeError:  # nobody reads it any more, for example after `latch work | head`
+            os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+            raise SystemExit(1) from None  # it isn't the run's fault, so the worker stops
 
     def failed(run_id: UUID, error: Exception) -> None:
         problem = f"{type(error).__name__}: {error}"
@@ -204,10 +209,12 @@ def describe(number: int, event: Event) -> str:
             text = f"{task!r}"
         case ActionPlanned(tool=tool, arguments=arguments):
             text = f"{tool} {arguments}"
+        case ActionSent():
+            text = ""
         case ActionSettled(outcome=outcome, result=result):
             text = f"{outcome}: {result!r}"
         case RunFinished(answer=answer):
             text = f"{answer!r}"
         case RunStopped(reason=reason):
             text = reason
-    return f"{number:3}  {event.type:14}  {text}"
+    return f"{number:3}  {event.type:14}  {text}".rstrip()
