@@ -2,9 +2,10 @@
 
 import asyncio
 import os
+import signal
 import subprocess
 import sys
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass
 from pathlib import Path
 from uuid import UUID
@@ -31,35 +32,40 @@ class Worker:
         return self.output.read_text().splitlines()
 
 
+type StartWorker = Callable[[str], Awaitable[Worker]]
+
+
 @pytest.fixture
-async def workers(database: AsyncConnection, tmp_path: Path) -> AsyncIterator[list[Worker]]:
-    """Three workers that are ready. They're always stopped again, even if the test fails."""
-    command = [Path(sys.executable).parent / "latch", "work"]
-    settings = {
-        "LATCH_DATABASE_URL": make_conninfo(LOCAL, dbname=database.info.dbname),
-        "LATCH_AGENTS": "tests.slow",
-        "LATCH_LEASE": "1",  # they can't use the pretend clock, so nobody has to wait long
-    }
+async def start_worker(database: AsyncConnection, tmp_path: Path) -> AsyncIterator[StartWorker]:
+    """Starts a worker and waits until it's ready. In the end all of them are stopped again."""
     workers: list[Worker] = []
-    try:
-        for number in (1, 2, 3):
-            output = tmp_path / f"worker {number}"
-            with output.open("w") as file:
-                process = subprocess.Popen(
-                    command, env=os.environ | settings, stdout=file, stderr=subprocess.STDOUT
-                )
-            workers.append(Worker(process, output))
+
+    async def start_one(agents: str) -> Worker:
+        command = [Path(sys.executable).parent / "latch", "work"]
+        settings = {
+            "LATCH_DATABASE_URL": make_conninfo(LOCAL, dbname=database.info.dbname),
+            "LATCH_AGENTS": agents,
+            "LATCH_LEASE": "1",  # it can't use the pretend clock, so nobody has to wait long
+        }
+        output = tmp_path / f"worker {len(workers) + 1}"
+        with output.open("w") as file:
+            process = subprocess.Popen(
+                command, env=os.environ | settings, stdout=file, stderr=subprocess.STDOUT
+            )
+        worker = Worker(process, output)
+        workers.append(worker)
         async with asyncio.timeout(20):
-            for worker in workers:
-                while not worker.output.read_text().startswith("Worker"):
-                    assert worker.process.poll() is None, "It stopped before it was ready"
-                    await asyncio.sleep(0.01)
-        yield workers
-    finally:
-        for worker in workers:
-            worker.process.kill()
-            worker.process.wait()
-            print(worker.output.read_text())  # pytest shows this only if the test fails
+            while not output.read_text().startswith("Worker"):
+                assert process.poll() is None, "It stopped before it was ready"
+                await asyncio.sleep(0.01)
+        return worker
+
+    yield start_one
+
+    for worker in workers:
+        worker.process.kill()
+        worker.process.wait()
+        print(worker.output.read_text())  # pytest shows this only if the test fails
 
 
 async def start_runs(database: AsyncConnection, how_many: int) -> list[UUID]:
@@ -68,25 +74,55 @@ async def start_runs(database: AsyncConnection, how_many: int) -> list[UUID]:
     return [await start(database, started, now) for _ in range(how_many)]
 
 
-async def wait_until_done(database: AsyncConnection, run_ids: list[UUID]) -> None:
-    """Waits for all runs, and checks that nothing in them is missing or there twice."""
-    clock = PostgresClock(database)
+async def not_done(database: AsyncConnection) -> list[tuple[UUID, str, int, str]]:
+    runs = await overview(database, await PostgresClock(database).now())
+    return [run for run in runs if run[3] != "done"]
+
+
+async def wait_until_left(database: AsyncConnection, how_many: int) -> None:
     async with asyncio.timeout(30):
-        while any(place != "done" for *_, place in await overview(database, await clock.now())):
+        while len(await not_done(database)) > how_many:
             await asyncio.sleep(0.05)
 
+
+async def check(database: AsyncConnection, run_ids: list[UUID]) -> None:
+    """Every run is done, and nothing in it is missing or there twice."""
+    assert await not_done(database) == []
     for run_id in run_ids:
         events = await history(database, run_id)
         assert [describe(number, event) for number, event in enumerate(events, 1)] == LINES
 
 
 async def test_three_workers_finish_fifty_runs(
-    database: AsyncConnection, workers: list[Worker]
+    database: AsyncConnection, start_worker: StartWorker
 ) -> None:
+    workers = await asyncio.gather(*[start_worker("tests.slow") for _ in range(3)])
     run_ids = await start_runs(database, 50)
 
-    await wait_until_done(database, run_ids)
+    await wait_until_left(database, 0)
 
+    await check(database, run_ids)
     for worker in workers:
         assert len(worker.lines()) > 1  # all of them helped
         assert worker.process.poll() is None  # and they're still running
+
+
+async def test_the_others_finish_the_run_of_a_killed_worker(
+    database: AsyncConnection, start_worker: StartWorker
+) -> None:
+    run_ids = await start_runs(database, 10)
+    victim = await start_worker("tests.stuck")
+    await asyncio.gather(start_worker("tests.slow"), start_worker("tests.slow"))
+
+    # As long as it's alive, nobody else gets its run. That's its heartbeat.
+    await wait_until_left(database, 1)
+    await asyncio.sleep(1.5)  # longer than its lease
+    [(run_id, _, events, place)] = await not_done(database)
+    assert place == "borrowed"
+
+    victim.process.kill()
+    assert victim.process.wait() == -signal.SIGKILL
+    assert await not_done(database) == [(run_id, "support", events, "borrowed")]
+
+    await wait_until_left(database, 0)
+    await check(database, run_ids)
