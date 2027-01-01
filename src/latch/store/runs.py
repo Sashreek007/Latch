@@ -61,3 +61,23 @@ async def find_ready(connection: AsyncConnection) -> tuple[UUID, str] | None:
         " ORDER BY wake_at LIMIT 1"
     )
     return await cursor.fetchone()
+
+
+async def claim(connection: AsyncConnection) -> tuple[UUID, str] | None:
+    """Borrows the run that has waited longest. Returns its id and agent, or None if none is ready.
+
+    Two workers that ask at the same moment never get the same run.
+    """
+    cursor = await connection.execute(
+        "UPDATE runs SET lease_ends_at = now() + interval '30 seconds'"
+        " WHERE id = ("
+        "  SELECT id FROM runs"
+        "  WHERE status = 'ready'"  # there's something to do
+        "  AND wake_at <= now()"  # it isn't asleep
+        "  AND (lease_ends_at IS NULL OR lease_ends_at <= now())"  # nobody has it
+        "  ORDER BY wake_at LIMIT 1"
+        "  FOR UPDATE SKIP LOCKED"  # don't wait for a run that someone is taking right now
+        " )"
+        " RETURNING id, agent"
+    )
+    return await cursor.fetchone()
