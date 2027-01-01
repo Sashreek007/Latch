@@ -10,6 +10,19 @@ from latch.store.database import LOCAL
 
 NOON = datetime(2030, 1, 1, 12, tzinfo=UTC)
 
+TASK = "Where is order 1042?"
+# What `latch show` prints for a run of the mug shop's agent that is done.
+LINES = """\
+  1  run_started     'Where is order 1042?'
+  2  action_planned  model {}
+  3  action_settled  happened: '{"type":"use_tool","tool":"look_up_order","arguments":{"order":1042}}'
+  4  action_planned  look_up_order {'order': 1042}
+  5  action_settled  happened: 'One blue mug, delivered'
+  6  action_planned  model {}
+  7  action_settled  happened: '{"type":"answer","text":"Order 1042 is one blue mug, and it was delivered."}'
+  8  run_finished    'Order 1042 is one blue mug, and it was delivered.'
+""".splitlines()  # noqa: E501
+
 
 def after(seconds: float) -> datetime:
     """This many seconds after noon."""
