@@ -1,6 +1,7 @@
 import asyncio
+from collections.abc import Awaitable, Callable
 from dataclasses import replace
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from uuid import UUID
 
 import pytest
@@ -21,6 +22,7 @@ from latch.core.steps import MODEL, Answer, UseTool
 from latch.models.scripted import ScriptedModel
 from latch.store import runs
 from latch.store.runs import LEASE, claim, history, overview, start
+from latch.tools.tool import tool
 from latch.worker.loop import Agent, step, take_a_turn, work
 from tests.helpers import NOON, PretendClock, after, another
 
@@ -43,7 +45,12 @@ WHOLE_RUN: list[Event] = [
 def new_agent(name: str = "support") -> Agent:
     """After a crash everything is new, so the tests never use an agent twice."""
     model = ScriptedModel([LOOK_UP, ANSWER])
-    return Agent(name=name, model=model, tools={"look_up_order": look_up_order})
+    return Agent(name=name, model=model, tools=[look_up_order])
+
+
+def agent_with(function: Callable[..., Awaitable[str]]) -> Agent:
+    """An agent whose `look_up_order` does something else."""
+    return replace(new_agent(), tools=[replace(look_up_order, function=function)])
 
 
 def ignore(run_id: UUID, number: int, event: Event) -> None:
@@ -90,6 +97,70 @@ async def test_two_runs_take_turns_until_both_are_done(database: AsyncConnection
     assert await history(database, first) == await history(database, second) == WHOLE_RUN
     cursor = await database.execute("SELECT status FROM runs")
     assert await cursor.fetchall() == [("done",), ("done",)]
+
+
+async def test_each_tool_is_found_by_its_name(database: AsyncConnection) -> None:
+    @tool(kind="read")
+    async def count_mugs(day: date) -> str:
+        return f"12 mugs in {day.year}"  # it gets a real date, not only text
+
+    count = UseTool(tool="count_mugs", arguments={"day": "2027-01-01"})
+    model = ScriptedModel([LOOK_UP, count, LOOK_UP, ANSWER])
+    run_id = await start(database, STARTED, NOON)
+    await finish(database, PretendClock(), Agent("support", model, [count_mugs, look_up_order]))
+
+    events = await history(database, run_id)
+    results = [event.result for event in events if isinstance(event, ActionSettled)]
+    assert results[1::2] == [  # every second one is from a tool, the others are from the model
+        "One blue mug, delivered",
+        "12 mugs in 2027",
+        "One blue mug, delivered",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("wrong", "problem"),
+    [
+        (UseTool(tool="look_up", arguments={"order": 1042}), "no tool 'look_up'"),
+        (UseTool(tool="look_up_order", arguments={"order": "blue"}), "order: Input should be"),
+        (UseTool(tool="look_up_order", arguments={}), "order: Field required"),
+        (UseTool(tool="look_up_order", arguments={"order": "\x00"}), "�"),
+        (UseTool(tool="look_up_order", arguments={"\ud83d": 1}), "�"),
+    ],
+    ids=["no such tool", "wrong type", "missing", "zero", "half an emoji"],
+)
+async def test_a_wrong_request_goes_back_to_the_model(
+    database: AsyncConnection, wrong: UseTool, problem: str
+) -> None:
+    used: list[int] = []
+
+    async def counts(order: int) -> str:
+        used.append(order)
+        return await look_up_order(order)
+
+    agent = replace(agent_with(counts), model=ScriptedModel([wrong, LOOK_UP, ANSWER]))
+    run_id = await start(database, STARTED, NOON)
+    await finish(database, PretendClock(), agent)
+
+    events = await history(database, run_id)
+    planned, refused, asked_again = events[3:6]
+    assert planned == ActionPlanned(action_id="a2", tool=wrong.tool, arguments=wrong.arguments)
+    assert isinstance(refused, ActionSettled)
+    assert (refused.action_id, refused.outcome) == ("a2", "refused")
+    assert problem in refused.result
+    assert asked_again == ActionPlanned(action_id="a3", tool=MODEL, arguments={})
+    assert events[-1] == WHOLE_RUN[-1]
+    assert used == [1042]  # only the right request
+
+
+def test_two_tools_cant_have_the_same_name() -> None:
+    @tool(kind="read")
+    async def count_mugs() -> str:
+        return "12"
+
+    other = replace(look_up_order, kind="blind")
+    with pytest.raises(ValueError, match="'support' has two tools called 'look_up_order'"):
+        Agent("support", new_agent().model, [look_up_order, count_mugs, other])
 
 
 async def test_a_run_that_goes_in_circles_is_stopped(database: AsyncConnection) -> None:
@@ -187,7 +258,7 @@ async def test_a_slow_tool_is_used_only_once(database: AsyncConnection, seconds:
                 assert await claim(mine, clock.time) is None  # nobody else can take the run
         return await look_up_order(order)
 
-    agent = Agent("support", new_agent().model, {"look_up_order": takes_three_leases})
+    agent = agent_with(takes_three_leases)
     await finish(database, clock, agent, lease)
 
     assert used == [1042]
@@ -208,7 +279,7 @@ async def test_stops_when_another_worker_has_the_run(database: AsyncConnection) 
         await asyncio.sleep(5)
         return "This is too late"
 
-    agent = Agent("support", new_agent().model, {"look_up_order": falls_asleep})
+    agent = agent_with(falls_asleep)
     async with asyncio.timeout(2):
         assert await take_a_turn(database, clock, LEASE, lambda name: agent, ignore, stop)
 
@@ -270,7 +341,7 @@ async def test_a_run_with_an_error_sleeps_for_a_minute(
     if problem is IndexError:
         agents["bad"] = replace(new_agent(), model=ScriptedModel([]))  # it has no answer
     if problem is ValueError:
-        agents["bad"] = replace(new_agent(), tools={"look_up_order": broken_tool})
+        agents["bad"] = agent_with(broken_tool)
 
     clock = PretendClock()
     bad = await start(database, RunStarted(agent="bad", task="Where is order 1042?"), NOON)
@@ -335,7 +406,7 @@ async def test_ctrl_c_gives_the_run_back(database: AsyncConnection) -> None:
         await asyncio.sleep(60)
         return "This is too late"
 
-    agent = Agent("support", new_agent().model, {"look_up_order": takes_forever})
+    agent = agent_with(takes_forever)
     worker = asyncio.create_task(
         work(database, PretendClock(), LEASE, lambda name: agent, ignore, stop)
     )
@@ -358,7 +429,7 @@ async def test_ctrl_c_works_when_postgres_has_just_gone(database: AsyncConnectio
         await asyncio.sleep(60)
         return "This is too late"
 
-    agent = Agent("support", new_agent().model, {"look_up_order": takes_forever})
+    agent = agent_with(takes_forever)
     async with asyncio.timeout(5), await another(database) as mine:
         worker = asyncio.create_task(
             work(mine, PretendClock(), LEASE, lambda name: agent, ignore, stop)
@@ -468,7 +539,7 @@ async def test_a_lost_result_is_looked_up_again(database: AsyncConnection) -> No
             raise SystemExit("Crashed before the result was saved")
         return await look_up_order(order)
 
-    agent = Agent("support", new_agent().model, {"look_up_order": crashes_once})
+    agent = agent_with(crashes_once)
     with pytest.raises(SystemExit):
         await finish(database, clock, agent)
     clock.advance(29.9)
@@ -492,7 +563,7 @@ async def test_the_plan_is_saved_before_the_tool_is_used(database: AsyncConnecti
         seen.extend(await history(database, run_id))
         return await look_up_order(order)
 
-    agent = Agent("support", new_agent().model, {"look_up_order": looks_around})
+    agent = agent_with(looks_around)
     await finish(database, PretendClock(), agent)
 
     assert seen == WHOLE_RUN[:4]

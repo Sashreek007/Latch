@@ -1,12 +1,11 @@
 """What to do next in a run. It only says so. The worker does it."""
 
-from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, Field, JsonValue, TypeAdapter
+from pydantic import BaseModel, Field, TypeAdapter
 
-from latch.core.events import ActionPlanned, Text
+from latch.core.events import ActionPlanned, Arguments, Text
 from latch.core.state import RunState
 
 # Asking the model is an action like any other. This is the name of its tool.
@@ -19,8 +18,8 @@ class UseTool(BaseModel, frozen=True, extra="forbid", allow_inf_nan=False):
     """The model wants us to use a tool."""
 
     type: Literal["use_tool"] = "use_tool"
-    tool: str
-    arguments: Mapping[str, JsonValue]
+    tool: Text
+    arguments: Arguments
 
 
 class Answer(BaseModel, frozen=True, extra="forbid"):
@@ -40,7 +39,7 @@ class Plan:
     """Save that this is the next action. Don't do it yet."""
 
     tool: str
-    arguments: Mapping[str, JsonValue]
+    arguments: Arguments
 
 
 @dataclass(frozen=True)

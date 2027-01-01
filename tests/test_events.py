@@ -58,6 +58,16 @@ def test_refuses_a_number_that_json_cannot_hold() -> None:
         ActionPlanned(action_id="a1", tool="refund", arguments={"amount": float("nan")})
 
 
+@pytest.mark.parametrize("odd", ["\x00", "\ud83d"], ids=["zero", "half an emoji"])
+def test_odd_characters_are_replaced_in_arguments_too(odd: str) -> None:
+    bad, good = f"a{odd}b", "a�b"
+    planned = ActionPlanned(action_id="a1", tool=bad, arguments={bad: [1, bad, {bad: [bad]}]})
+
+    assert planned.tool == good
+    assert planned.arguments == {good: [1, good, {good: [good]}]}
+    assert from_json(to_json(planned)) == planned
+
+
 def test_cannot_be_changed() -> None:
     with pytest.raises(ValidationError):
         STARTED.task = "Something else"  # pyright: ignore[reportAttributeAccessIssue]
