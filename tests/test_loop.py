@@ -184,6 +184,49 @@ async def test_stops_when_another_worker_has_the_run(database: AsyncConnection) 
     assert await lease_ends_at(database) == after(70)  # and left the other one's lease alone
 
 
+@pytest.mark.parametrize("saved", range(1, 8))
+async def test_a_worker_that_wakes_up_too_late_saves_nothing(
+    database: AsyncConnection, monkeypatch: pytest.MonkeyPatch, saved: int
+) -> None:
+    run_id = await start(database, STARTED, NOON)
+    for _ in range(saved - 1):
+        await step(database, new_agent(), run_id, 0)
+
+    frozen, wake_up = asyncio.Event(), asyncio.Event()
+    told: list[int] = []
+
+    def tell(run_id: UUID, number: int, event: Event) -> None:
+        told.append(number)
+
+    async def freeze_then_save(
+        connection: AsyncConnection, run_id: UUID, ticket: int, event: Event, status: Status
+    ) -> int:
+        frozen.set()
+        await wake_up.wait()
+        return await runs.append(connection, run_id, ticket, event, status)
+
+    async with await another(database) as mine, asyncio.timeout(5):
+        with monkeypatch.context() as patch:
+            patch.setattr("latch.worker.loop.append", freeze_then_save)
+            # Its clock stands still too, so its heartbeat doesn't warn it.
+            late_worker = asyncio.create_task(
+                take_a_turn(mine, PretendClock(), LEASE, new_agent, tell)
+            )
+            await frozen.wait()
+
+        # The lease ends, and another worker does the same step.
+        assert await take_a_turn(database, PretendClock(after(30)), LEASE, new_agent, ignore)
+        assert await history(database, run_id) == WHOLE_RUN[: saved + 1]
+
+        wake_up.set()
+        assert await late_worker  # it was refused, and it can go on with another run
+
+    assert told == []
+    assert await history(database, run_id) == WHOLE_RUN[: saved + 1]
+    await finish(database, PretendClock(after(30)), new_agent())
+    assert await history(database, run_id) == WHOLE_RUN
+
+
 async def test_ctrl_c_gives_the_run_back(database: AsyncConnection) -> None:
     run_id = await start(database, STARTED, NOON)
     waiting = asyncio.Event()
