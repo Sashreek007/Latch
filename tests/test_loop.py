@@ -1,3 +1,7 @@
+import asyncio
+import time
+from uuid import UUID
+
 import pytest
 from psycopg import AsyncConnection
 from psycopg.pq import TransactionStatus
@@ -6,8 +10,9 @@ from examples.support.tools import look_up_order
 from latch.core.events import ActionPlanned, ActionSettled, Event, RunFinished, RunStarted
 from latch.core.steps import MODEL, Answer, UseTool
 from latch.models.scripted import ScriptedModel
-from latch.store.runs import history, start
-from latch.worker.loop import Agent, step, work
+from latch.store.runs import claim, history, start
+from latch.worker.loop import Agent, step, take_a_turn, work
+from tests.helpers import another
 
 LOOK_UP = UseTool(tool="look_up_order", arguments={"order": 1042})
 ANSWER = Answer(text="It was delivered.")
@@ -25,27 +30,93 @@ WHOLE_RUN: list[Event] = [
 ]
 
 
-def new_agent() -> Agent:
+def new_agent(name: str = "support") -> Agent:
     """After a crash everything is new, so the tests never use an agent twice."""
     model = ScriptedModel([LOOK_UP, ANSWER])
-    return Agent(name="support", model=model, tools={"look_up_order": look_up_order})
+    return Agent(name=name, model=model, tools={"look_up_order": look_up_order})
 
 
-def ignore(number: int, event: Event) -> None:
+def ignore(run_id: UUID, number: int, event: Event) -> None:
     pass
 
 
-async def test_works_until_the_run_is_done(database: AsyncConnection) -> None:
-    run_id = await start(database, STARTED)
-    told: list[tuple[int, Event]] = [(1, STARTED)]
+async def finish(database: AsyncConnection, agent: Agent) -> None:
+    """Works until there's nothing left to claim."""
+    while await take_a_turn(database, lambda name: agent, ignore):
+        pass
 
-    await work(database, new_agent(), run_id, lambda number, event: told.append((number, event)))
 
-    assert told == list(enumerate(WHOLE_RUN, 1))
+async def test_two_runs_take_turns_until_both_are_done(database: AsyncConnection) -> None:
+    first, second = await start(database, STARTED), await start(database, STARTED)
+    told: list[tuple[UUID, int, Event]] = []
 
-    assert await history(database, run_id) == WHOLE_RUN
+    def saved(run_id: UUID, number: int, event: Event) -> None:
+        told.append((run_id, number, event))
+
+    while await take_a_turn(database, new_agent, saved):
+        pass
+
+    assert told == [
+        (run_id, number, event)
+        for number, event in enumerate(WHOLE_RUN[1:], 2)
+        for run_id in (first, second)
+    ]
+    assert await history(database, first) == await history(database, second) == WHOLE_RUN
     cursor = await database.execute("SELECT status FROM runs")
-    assert await cursor.fetchall() == [("done",)]
+    assert await cursor.fetchall() == [("done",), ("done",)]
+
+
+async def test_every_run_gets_its_own_agent(database: AsyncConnection) -> None:
+    await start(database, STARTED)
+    await start(database, RunStarted(agent="refunds", task="I paid twice"))
+    asked: list[str] = []
+
+    def find_agent(name: str) -> Agent:
+        asked.append(name)
+        return new_agent(name)
+
+    await take_a_turn(database, find_agent, ignore)
+    await take_a_turn(database, find_agent, ignore)
+
+    assert asked == ["support", "refunds"]
+
+
+async def test_many_workers_share_the_runs(database: AsyncConnection) -> None:
+    runs = [await start(database, STARTED) for _ in range(5)]
+    steps = [0, 0, 0]
+    everyone = asyncio.Barrier(3)
+
+    async def worker(number: int) -> None:
+        async with await another(database) as mine:
+            await everyone.wait()  # so that they all begin at the same moment
+            while await take_a_turn(mine, new_agent, ignore):
+                steps[number] += 1
+
+    await asyncio.gather(*(worker(number) for number in range(3)))
+
+    assert [await history(database, run_id) for run_id in runs] == [WHOLE_RUN] * 5
+    assert all(steps)
+
+
+async def test_finds_a_run_that_comes_later(database: AsyncConnection) -> None:
+    done = asyncio.Event()
+
+    def saved(run_id: UUID, number: int, event: Event) -> None:
+        if isinstance(event, RunFinished):
+            done.set()
+
+    began = time.monotonic()
+    worker = asyncio.create_task(work(database, new_agent, saved))
+    await asyncio.sleep(0.2)  # it has looked by now, and found nothing
+
+    async with await another(database) as mine:
+        run_id = await start(mine, STARTED)
+        async with asyncio.timeout(5):
+            await done.wait()
+        assert time.monotonic() - began > 0.9  # it looks once a second, not all the time
+        assert await history(mine, run_id) == WHOLE_RUN
+
+    worker.cancel()
 
 
 @pytest.mark.parametrize("saved", range(1, 9))
@@ -57,7 +128,7 @@ async def test_a_new_worker_carries_on_after_any_event(
         await step(database, new_agent(), run_id)
     assert await history(database, run_id) == WHOLE_RUN[:saved]
 
-    await work(database, new_agent(), run_id, ignore)
+    await finish(database, new_agent())
 
     assert await history(database, run_id) == WHOLE_RUN
 
@@ -74,8 +145,12 @@ async def test_a_lost_result_is_looked_up_again(database: AsyncConnection) -> No
 
     agent = Agent("support", new_agent().model, {"look_up_order": crashes_once})
     with pytest.raises(RuntimeError):
-        await work(database, agent, run_id, ignore)
-    await work(database, agent, run_id, ignore)
+        await finish(database, agent)
+    await finish(database, agent)
+    assert asked == [1042]  # the run is still borrowed
+
+    await database.execute("UPDATE runs SET lease_ends_at = now()")
+    await finish(database, agent)
 
     assert asked == [1042, 1042]
     assert await history(database, run_id) == WHOLE_RUN
@@ -87,10 +162,11 @@ async def test_the_plan_is_saved_before_the_tool_is_used(database: AsyncConnecti
 
     async def looks_around(order: int) -> str:
         assert database.info.transaction_status == TransactionStatus.IDLE
+        assert await claim(database) is None  # nobody else can take it
         seen.extend(await history(database, run_id))
         return await look_up_order(order)
 
     agent = Agent("support", new_agent().model, {"look_up_order": looks_around})
-    await work(database, agent, run_id, ignore)
+    await finish(database, agent)
 
     assert seen == WHOLE_RUN[:4]

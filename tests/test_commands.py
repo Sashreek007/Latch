@@ -12,7 +12,9 @@ from psycopg.conninfo import make_conninfo
 from typer.testing import CliRunner, Result
 
 from latch.cli.app import app
+from latch.core.events import RunStarted
 from latch.store.database import LOCAL
+from latch.store.runs import start
 
 TASK = "Where is order 1042?"
 LINES = """\
@@ -31,6 +33,19 @@ def latch(*words: str) -> Result:
     return CliRunner().invoke(app, words)
 
 
+def work(lines: int) -> list[str]:
+    """Starts a real worker, reads this many lines, and presses Ctrl-C."""
+    command = [Path(sys.executable).parent / "latch", "work"]
+    with subprocess.Popen(command, stdout=subprocess.PIPE, text=True) as worker:
+        assert worker.stdout is not None
+        assert worker.stdout.readline().startswith(f"Worker {worker.pid}. ")
+        printed = [worker.stdout.readline().rstrip() for _ in range(lines)]
+        worker.send_signal(signal.SIGINT)
+        assert worker.stdout.read() == "\nStopped. Type `latch work` to carry on.\n"
+    assert worker.returncode == 130
+    return printed
+
+
 @pytest.fixture(autouse=True)
 def settings(database: AsyncConnection, monkeypatch: pytest.MonkeyPatch) -> None:
     """The commands use the test's database, and an agent that doesn't wait."""
@@ -43,47 +58,38 @@ def test_start_work_and_show() -> None:
     run_id = latch("start", "support", TASK).output.strip()
     assert latch("show", run_id).output.splitlines() == LINES[:1]
 
-    assert latch("work").output.splitlines() == [f"Run {run_id}", *LINES[1:]]
+    assert work(7) == [f"{run_id[:8]}  {line}" for line in LINES[1:]]
     assert latch("show", run_id).output.splitlines() == LINES
 
-    assert latch("work").output == "Nothing to do. Every run is done.\n"
 
+async def test_carries_on_after_ctrl_c(
+    database: AsyncConnection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run_id = await start(database, RunStarted(agent="support", task=TASK))
 
-def test_work_takes_the_oldest_run_first() -> None:
-    first, second = (latch("start", "support", TASK).output.strip() for _ in range(2))
-
-    assert latch("work").output.startswith(f"Run {first}")
-    assert latch("work").output.startswith(f"Run {second}")
-
-
-def test_carries_on_after_ctrl_c(monkeypatch: pytest.MonkeyPatch) -> None:
-    run_id = latch("start", "support", TASK).output.strip()
-
-    # The real command, with the example's agent, which waits a second before it answers.
+    # The example's agent waits a second before it answers, so this stops it in the middle.
     monkeypatch.setenv("LATCH_AGENTS", "examples.support.agent")
-    command = [Path(sys.executable).parent / "latch", "work"]
-    with subprocess.Popen(command, stdout=subprocess.PIPE, text=True) as worker:
-        assert worker.stdout is not None
-        assert [worker.stdout.readline().rstrip() for _ in range(2)] == [f"Run {run_id}", LINES[1]]
-        worker.send_signal(signal.SIGINT)
-        assert "Type `latch work` to carry on." in worker.stdout.read()
-    assert worker.returncode == 130
+    assert work(1) == [f"{str(run_id)[:8]}  {LINES[1]}"]
+    await database.execute("UPDATE runs SET lease_ends_at = now()")  # 30 seconds later
 
     monkeypatch.setenv("LATCH_AGENTS", "tests.quick")
-    assert latch("work").output.splitlines() == [f"Run {run_id}", *LINES[2:]]
+    assert work(6) == [f"{str(run_id)[:8]}  {line}" for line in LINES[2:]]
 
 
-def test_says_when_there_is_no_such_agent(monkeypatch: pytest.MonkeyPatch) -> None:
-    wrong_name = latch("start", "suport", TASK)
+async def test_says_when_there_is_no_such_agent(
+    database: AsyncConnection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    wrong_name = await asyncio.to_thread(latch, "start", "suport", TASK)
     assert wrong_name.exit_code == 1
     assert "There is no agent 'suport' in tests.quick, only: support" in wrong_name.output
 
     monkeypatch.setenv("LATCH_AGENTS", "no.such.module")
-    wrong_module = latch("start", "support", TASK)
+    wrong_module = await asyncio.to_thread(latch, "start", "support", TASK)
     assert wrong_module.exit_code == 1
     assert "Can't load the agents in no.such.module" in wrong_module.output
 
-    assert latch("work").output == "Nothing to do. Every run is done.\n"
+    cursor = await database.execute("SELECT id FROM runs")
+    assert await cursor.fetchall() == []
 
 
 def test_says_when_there_is_no_such_run() -> None:
@@ -106,4 +112,4 @@ async def test_says_when_the_tables_need_an_update(
     result = await asyncio.to_thread(latch, "work")
 
     assert result.exit_code == 1
-    assert result.output == ("Latch's tables are missing or too old. Type `latch migrate` first.\n")
+    assert result.stderr == ("Latch's tables are missing or too old. Type `latch migrate` first.\n")

@@ -51,18 +51,6 @@ async def history(connection: AsyncConnection, run_id: UUID) -> list[Event]:
     return [from_json(text) for (text,) in rows]
 
 
-async def find_ready(connection: AsyncConnection) -> tuple[UUID, str] | None:
-    """The id and the agent of the run that has waited longest. None if no run is ready."""
-    cursor = await connection.execute(
-        "SELECT id, agent FROM runs"
-        " WHERE status = 'ready'"  # there's something to do
-        " AND wake_at <= now()"  # it isn't asleep
-        " AND (lease_ends_at IS NULL OR lease_ends_at <= now())"  # nobody has it
-        " ORDER BY wake_at LIMIT 1"
-    )
-    return await cursor.fetchone()
-
-
 async def claim(connection: AsyncConnection) -> tuple[UUID, str] | None:
     """Borrows the run that has waited longest. Returns its id and agent, or None if none is ready.
 
@@ -81,3 +69,10 @@ async def claim(connection: AsyncConnection) -> tuple[UUID, str] | None:
         " RETURNING id, agent"
     )
     return await cursor.fetchone()
+
+
+async def put_back(connection: AsyncConnection, run_id: UUID) -> None:
+    """Gives the run back. It goes to the end of the line, so the others get their turn first."""
+    await connection.execute(
+        "UPDATE runs SET lease_ends_at = NULL, wake_at = now() WHERE id = %s", [run_id]
+    )

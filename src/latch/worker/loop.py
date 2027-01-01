@@ -1,5 +1,6 @@
-"""Works on a run, one step at a time. Everything it needs to know is in the run's events."""
+"""Works on runs, one step at a time. Everything it needs to know is in the run's events."""
 
+import asyncio
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from uuid import UUID
@@ -10,7 +11,9 @@ from latch.core.events import ActionPlanned, ActionSettled, Event, RunFinished
 from latch.core.state import apply, fold
 from latch.core.steps import MODEL, Do, Finish, Plan, next_step
 from latch.models.scripted import ScriptedModel
-from latch.store.runs import append, history
+from latch.store.runs import append, claim, history, put_back
+
+LOOK_AGAIN = 1  # seconds, when there was nothing to claim
 
 
 @dataclass(frozen=True)
@@ -22,13 +25,30 @@ class Agent:
 
 async def work(
     connection: AsyncConnection,
-    agent: Agent,
-    run_id: UUID,
-    saved: Callable[[int, Event], None],
+    find_agent: Callable[[str], Agent],
+    saved: Callable[[UUID, int, Event], None],
 ) -> None:
-    """Goes on until the run is done. Calls `saved` for each event, with its number."""
-    while done := await step(connection, agent, run_id):
-        saved(*done)
+    """Never ends by itself. Calls `saved` for each event, with its run and its number."""
+    while True:
+        if not await take_a_turn(connection, find_agent, saved):
+            await asyncio.sleep(LOOK_AGAIN)
+
+
+async def take_a_turn(
+    connection: AsyncConnection,
+    find_agent: Callable[[str], Agent],
+    saved: Callable[[UUID, int, Event], None],
+) -> bool:
+    """Claims a run, does one step and puts it back. False means there was nothing to claim."""
+    claimed = await claim(connection)
+    if claimed is None:
+        return False
+
+    run_id, agent = claimed
+    if done := await step(connection, find_agent(agent), run_id):
+        saved(run_id, *done)
+    await put_back(connection, run_id)
+    return True
 
 
 async def step(connection: AsyncConnection, agent: Agent, run_id: UUID) -> tuple[int, Event] | None:

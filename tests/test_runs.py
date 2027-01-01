@@ -8,8 +8,8 @@ from psycopg import AsyncConnection
 
 from latch.core.events import ActionPlanned, ActionSettled, Event, RunFinished, RunStarted
 from latch.core.state import apply, fold
-from latch.store.database import LOCAL
-from latch.store.runs import append, claim, history, start
+from latch.store.runs import append, claim, history, put_back, start
+from tests.helpers import another
 
 STARTED = RunStarted(agent="support", task="My mug arrived broken")
 PLANNED = ActionPlanned(action_id="a1", tool="look_up_order", arguments={"order": 1042})
@@ -21,11 +21,6 @@ FINISHED = RunFinished(answer="A new mug is on its way.")
 async def run_id(database: AsyncConnection) -> UUID:
     """A run that has just started."""
     return await start(database, STARTED)
-
-
-async def another(database: AsyncConnection) -> AsyncConnection:
-    """One more connection to the same database, like another worker has."""
-    return await AsyncConnection.connect(LOCAL, dbname=database.info.dbname, autocommit=True)
 
 
 async def saved(database: AsyncConnection) -> list[tuple[str, int, str]]:
@@ -153,12 +148,14 @@ async def test_claims_the_run_that_has_waited_longest(database: AsyncConnection)
     await database.execute("UPDATE runs SET agent = agent WHERE id = %s", [first])
 
     assert await claim(database) == (first, "support")
-    await database.execute(
-        "UPDATE runs SET lease_ends_at = NULL, wake_at = now() WHERE id = %s", [first]
-    )
+    await put_back(database, first)
     assert await claim(database) == (second, "refunds")
     assert await claim(database) == (first, "support")
     assert await claim(database) is None
+
+    await put_back(database, second)
+    assert await claim(database) == (second, "refunds")
+    assert await claim(database) is None  # the first one is still borrowed
 
 
 async def test_claims_only_a_run_that_is_ready(database: AsyncConnection) -> None:
