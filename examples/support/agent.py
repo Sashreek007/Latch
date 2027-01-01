@@ -14,5 +14,5 @@ support = Agent(
         ],
         wait=1,
     ),
-    tools={"look_up_order": look_up_order},
+    tools=[look_up_order],
 )

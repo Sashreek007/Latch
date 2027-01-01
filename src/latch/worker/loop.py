@@ -1,7 +1,7 @@
 """Works on runs, one step at a time. Everything it needs to know is in the run's events."""
 
 import asyncio
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import Callable, Sequence
 from contextlib import suppress
 from dataclasses import dataclass
 from datetime import timedelta
@@ -15,6 +15,7 @@ from latch.core.steps import MODEL, Do, Finish, Plan, Stop, next_step
 from latch.models.scripted import ScriptedModel
 from latch.store.clock import Clock
 from latch.store.runs import LostLease, append, claim, history, put_back, renew
+from latch.tools.tool import Tool
 
 LOOK_AGAIN = 1  # seconds, when there was nothing to claim
 TRY_AGAIN = timedelta(minutes=1)  # when a run had an error
@@ -24,7 +25,13 @@ TRY_AGAIN = timedelta(minutes=1)  # when a run had an error
 class Agent:
     name: str
     model: ScriptedModel
-    tools: Mapping[str, Callable[..., Awaitable[str]]]
+    tools: Sequence[Tool]
+
+    def __post_init__(self) -> None:
+        names = [tool.name for tool in self.tools]
+        for name in names:
+            if names.count(name) > 1:
+                raise ValueError(f"The agent {self.name!r} has two tools called {name!r}")
 
 
 async def work(
@@ -132,4 +139,5 @@ async def do(agent: Agent, action: ActionPlanned, events: Sequence[Event]) -> st
     if action.tool == MODEL:
         reply = await agent.model.ask(events)
         return reply.model_dump_json()
-    return await agent.tools[action.tool](**action.arguments)
+    tools = {tool.name: tool for tool in agent.tools}
+    return await tools[action.tool](**action.arguments)
