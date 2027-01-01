@@ -3,7 +3,7 @@ from typing import Literal
 
 import pytest
 
-from latch.core.events import ActionPlanned, ActionSettled, RunFinished, RunStarted
+from latch.core.events import ActionPlanned, ActionSettled, RunFinished, RunStarted, RunStopped
 from latch.core.state import RunState, apply, fold
 
 STARTED = RunStarted(agent="support", task="My mug arrived broken")
@@ -50,6 +50,14 @@ def test_a_finished_run_is_done() -> None:
 
     assert apply(before, FINISHED) == RunState(
         status="done", steps=2, last_tool="refund", last_result="Refunded"
+    )
+
+
+def test_a_stopped_run_is_not_done() -> None:
+    before = RunState(steps=50, last_tool="look_up_order", last_result="A blue mug")
+
+    assert apply(before, RunStopped(reason="It wasn't finished")) == RunState(
+        status="stopped", steps=50, last_tool="look_up_order", last_result="A blue mug"
     )
 
 

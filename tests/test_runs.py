@@ -4,21 +4,29 @@ from uuid import UUID, uuid4
 import pytest
 from psycopg import AsyncConnection
 
-from latch.core.events import ActionPlanned, ActionSettled, Event, RunFinished, RunStarted
+from latch.core.events import (
+    ActionPlanned,
+    ActionSettled,
+    Event,
+    RunFinished,
+    RunStarted,
+    RunStopped,
+)
 from latch.core.state import apply, fold
-from latch.store.database import LOCAL
-from latch.store.runs import append, history, oldest_unfinished, start
+from latch.store.runs import LostLease, append, claim, history, overview, put_back, renew, start
+from tests.helpers import NOON, after, another
 
 STARTED = RunStarted(agent="support", task="My mug arrived broken")
 PLANNED = ActionPlanned(action_id="a1", tool="look_up_order", arguments={"order": 1042})
 SETTLED = ActionSettled(action_id="a1", outcome="happened", result="A blue mug")
 FINISHED = RunFinished(answer="A new mug is on its way.")
+STOPPED = RunStopped(reason="It wasn't finished")
 
 
 @pytest.fixture
 async def run_id(database: AsyncConnection) -> UUID:
     """A run that has just started."""
-    return await start(database, STARTED)
+    return await start(database, STARTED, NOON)
 
 
 async def saved(database: AsyncConnection) -> list[tuple[str, int, str]]:
@@ -30,14 +38,14 @@ async def saved(database: AsyncConnection) -> list[tuple[str, int, str]]:
 
 
 async def test_starts_with_one_event(database: AsyncConnection) -> None:
-    await start(database, STARTED)
+    await start(database, STARTED, NOON)
 
     assert await saved(database) == [("ready", 2, "run_started")]
 
 
 async def test_saves_the_event_and_the_status(database: AsyncConnection, run_id: UUID) -> None:
-    assert await append(database, run_id, PLANNED, "ready") == 2
-    assert await append(database, run_id, FINISHED, "done") == 3
+    assert await append(database, run_id, 0, PLANNED, "ready") == 2
+    assert await append(database, run_id, 0, FINISHED, "done") == 3
 
     assert await saved(database) == [
         ("done", 4, "run_started"),
@@ -47,8 +55,8 @@ async def test_saves_the_event_and_the_status(database: AsyncConnection, run_id:
 
 
 async def test_leaves_other_runs_alone(database: AsyncConnection, run_id: UUID) -> None:
-    other = await start(database, STARTED)
-    await append(database, run_id, FINISHED, "done")
+    other = await start(database, STARTED, NOON)
+    await append(database, run_id, 0, FINISHED, "done")
 
     cursor = await database.execute("SELECT status, next_seq FROM runs WHERE id = %s", [other])
     assert await cursor.fetchone() == ("ready", 2)
@@ -56,9 +64,8 @@ async def test_leaves_other_runs_alone(database: AsyncConnection, run_id: UUID) 
 
 async def test_many_writers_never_share_a_number(database: AsyncConnection, run_id: UUID) -> None:
     async def write() -> int:
-        name = database.info.dbname
-        async with await AsyncConnection.connect(LOCAL, dbname=name, autocommit=True) as mine:
-            return await append(mine, run_id, PLANNED, "ready")
+        async with await another(database) as mine:
+            return await append(mine, run_id, 0, PLANNED, "ready")
 
     numbers = await asyncio.gather(*(write() for _ in range(10)))
 
@@ -66,8 +73,8 @@ async def test_many_writers_never_share_a_number(database: AsyncConnection, run_
 
 
 async def test_needs_a_run(database: AsyncConnection) -> None:
-    with pytest.raises(LookupError):
-        await append(database, uuid4(), PLANNED, "ready")
+    with pytest.raises(LostLease):
+        await append(database, uuid4(), 0, PLANNED, "ready")
 
 
 @pytest.mark.parametrize("odd", ["\x00", "\ud83d"], ids=["zero", "half an emoji"])
@@ -75,7 +82,7 @@ async def test_a_result_with_an_odd_character_can_be_saved(
     database: AsyncConnection, run_id: UUID, odd: str
 ) -> None:
     settled = ActionSettled(action_id="a1", outcome="happened", result=f"a{odd}b")
-    await append(database, run_id, settled, "ready")
+    await append(database, run_id, 0, settled, "ready")
 
     cursor = await database.execute("SELECT data ->> 'result' FROM events WHERE seq = 2")
     assert await cursor.fetchone() == ("a�b",)
@@ -91,7 +98,7 @@ async def test_a_crash_between_the_two_saves_leaves_neither(
     monkeypatch.setattr("latch.store.runs.to_json", crash)
 
     with pytest.raises(RuntimeError):
-        await append(database, run_id, FINISHED, "done")
+        await append(database, run_id, 0, FINISHED, "done")
 
     assert await saved(database) == [("ready", 2, "run_started")]
 
@@ -102,7 +109,7 @@ async def test_a_crash_while_starting_leaves_no_run(
     monkeypatch.setattr("latch.store.runs.to_json", crash)
 
     with pytest.raises(RuntimeError):
-        await start(database, STARTED)
+        await start(database, STARTED, NOON)
 
     assert await saved(database) == []
 
@@ -110,10 +117,10 @@ async def test_a_crash_while_starting_leaves_no_run(
 async def test_history_gives_the_events_back_in_order(
     database: AsyncConnection, run_id: UUID
 ) -> None:
-    await append(database, await start(database, STARTED), FINISHED, "done")  # another run
-    await append(database, run_id, PLANNED, "ready")
-    await append(database, run_id, SETTLED, "ready")
-    await append(database, run_id, FINISHED, "done")
+    await append(database, await start(database, STARTED, NOON), 0, FINISHED, "done")  # another run
+    await append(database, run_id, 0, PLANNED, "ready")
+    await append(database, run_id, 0, SETTLED, "ready")
+    await append(database, run_id, 0, FINISHED, "done")
     # Postgres may return rows in any order. This makes it start with event 2.
     await database.execute("UPDATE events SET at = now() WHERE seq = 1")
     await database.execute("SET enable_indexscan = off")
@@ -134,20 +141,152 @@ async def test_a_new_worker_knows_what_the_old_one_knew(
 
     for event in (PLANNED, SETTLED, FINISHED):
         known = apply(known, event)
-        await append(database, run_id, event, known.status)
+        await append(database, run_id, 0, event, known.status)
 
         assert fold(await history(database, run_id)) == known
         assert (await saved(database))[0][0] == known.status
 
 
-async def test_finds_the_oldest_unfinished_run(database: AsyncConnection) -> None:
-    first, second = await start(database, STARTED), await start(database, STARTED)
+async def test_claims_the_run_that_has_waited_longest(database: AsyncConnection) -> None:
+    first = await start(database, STARTED, after(0))
+    second = await start(database, RunStarted(agent="refunds", task="I paid twice"), after(1))
     # Postgres may return rows in any order. This makes it start with the second run.
     await database.execute("UPDATE runs SET agent = agent WHERE id = %s", [first])
-    await database.execute("UPDATE events SET at = at WHERE run_id = %s", [first])
 
-    assert await oldest_unfinished(database) == (first, "support")
-    await append(database, first, FINISHED, "done")
-    assert await oldest_unfinished(database) == (second, "support")
-    await append(database, second, FINISHED, "done")
-    assert await oldest_unfinished(database) is None
+    assert await claim(database, after(2)) == (first, "support", 1)
+    await put_back(database, first, 1, after(3))
+    assert await claim(database, after(4)) == (second, "refunds", 1)
+    assert await claim(database, after(4)) == (first, "support", 2)
+    assert await claim(database, after(4)) is None
+
+    await put_back(database, second, 1, after(5))
+    assert await claim(database, after(6)) == (second, "refunds", 2)
+    assert await claim(database, after(6)) is None  # the first one is still borrowed
+
+
+async def test_a_claim_ends_after_30_seconds(database: AsyncConnection) -> None:
+    run_id = await start(database, STARTED, NOON)
+
+    assert await claim(database, NOON) == (run_id, "support", 1)
+    assert await claim(database, after(29.9)) is None
+    assert await claim(database, after(30)) == (run_id, "support", 2)
+
+
+async def test_renews_only_its_own_run(database: AsyncConnection) -> None:
+    first = await start(database, STARTED, after(0))
+    second = await start(database, STARTED, after(1))
+    assert await claim(database, after(2)) == (first, "support", 1)
+    assert await claim(database, after(2)) == (second, "support", 1)
+
+    await renew(database, first, 1, after(20))
+
+    assert await claim(database, after(49.9)) == (second, "support", 2)
+    assert await claim(database, after(49.9)) is None
+    assert await claim(database, after(50)) == (first, "support", 2)
+
+
+async def test_cannot_save_to_a_run_that_another_worker_has(
+    database: AsyncConnection, run_id: UUID
+) -> None:
+    await claim(database, NOON)
+    assert await claim(database, after(40)) == (run_id, "support", 2)
+
+    with pytest.raises(LostLease):
+        await append(database, run_id, 1, FINISHED, "done")
+    assert await saved(database) == [("ready", 2, "run_started")]
+
+    assert await append(database, run_id, 2, PLANNED, "ready") == 2
+
+
+async def test_cannot_renew_a_run_that_another_worker_has(
+    database: AsyncConnection, run_id: UUID
+) -> None:
+    await claim(database, NOON)
+    await renew(database, run_id, 1, after(40))  # late, but nobody else wanted the run
+
+    assert await claim(database, after(80)) == (run_id, "support", 2)
+    with pytest.raises(LostLease):
+        await renew(database, run_id, 1, after(81))
+    await renew(database, run_id, 2, after(81))
+
+
+async def test_cannot_put_back_a_run_that_another_worker_has(
+    database: AsyncConnection, run_id: UUID
+) -> None:
+    await claim(database, NOON)
+    assert await claim(database, after(40)) == (run_id, "support", 2)
+
+    await put_back(database, run_id, 1, after(41))
+
+    assert await claim(database, after(41)) is None
+
+
+async def test_never_claims_a_run_that_has_ended_or_is_asleep(database: AsyncConnection) -> None:
+    done = await start(database, STARTED, NOON)
+    await append(database, done, 0, FINISHED, "done")
+    stopped = await start(database, STARTED, NOON)
+    await append(database, stopped, 0, STOPPED, "stopped")
+    asleep = await start(database, STARTED, after(60))
+
+    assert await claim(database, after(59.9)) is None
+    assert await claim(database, after(60)) == (asleep, "support", 1)
+    assert await claim(database, after(60)) is None
+
+
+async def test_many_workers_never_get_the_same_run(database: AsyncConnection) -> None:
+    runs = {await start(database, STARTED, NOON) for _ in range(20)}
+    everyone = asyncio.Barrier(25)
+
+    async def ask() -> UUID | None:
+        async with await another(database) as mine:
+            await everyone.wait()  # so that they all ask at the same moment
+            found = await claim(mine, NOON)
+            return found[0] if found else None
+
+    found = await asyncio.gather(*(ask() for _ in range(25)))
+
+    assert found.count(None) == 5
+    assert set(found) - {None} == runs
+
+
+async def test_nobody_waits_for_a_slow_worker(database: AsyncConnection, run_id: UUID) -> None:
+    other = await start(database, STARTED, NOON)
+
+    async with await another(database) as slow, slow.transaction():
+        assert await claim(slow, NOON) == (run_id, "support", 1)  # it isn't finished with that yet
+
+        async with asyncio.timeout(2):
+            assert await claim(database, NOON) == (other, "support", 1)
+
+
+async def test_the_overview_says_where_each_run_is(database: AsyncConnection) -> None:
+    left_behind = await start(database, STARTED, NOON)
+    await claim(database, NOON)  # by a worker that dies
+
+    # A run that has ended is still borrowed for a moment, until its worker puts it back.
+    done = await start(database, STARTED, NOON)
+    await claim(database, after(20))
+    await append(database, done, 1, FINISHED, "done")
+    stopped = await start(database, STARTED, NOON)
+    await claim(database, after(20))
+    await append(database, stopped, 1, STOPPED, "stopped")
+
+    borrowed = await start(database, STARTED, NOON)
+    await claim(database, after(20))
+    refund = await start(database, RunStarted(agent="refunds", task="I paid twice"), NOON)
+    asleep = await start(database, STARTED, after(60))
+    # Postgres may return rows in any order. This makes the oldest run the last one.
+    await database.execute("UPDATE runs SET agent = agent WHERE id = %s", [left_behind])
+    await database.execute("UPDATE events SET at = at WHERE run_id = %s", [left_behind])
+
+    assert await overview(database, after(45)) == [
+        (left_behind, "support", 1, "ready"),
+        (done, "support", 2, "done"),
+        (stopped, "support", 2, "stopped"),
+        (borrowed, "support", 1, "borrowed"),
+        (refund, "refunds", 1, "ready"),
+        (asleep, "support", 1, "asleep"),
+    ]
+    later = await overview(database, after(60))
+    places = [place for *_, place in later]
+    assert places == ["ready", "done", "stopped", "ready", "ready", "ready"]

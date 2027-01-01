@@ -2,7 +2,9 @@ import asyncio
 import signal
 import subprocess
 import sys
+from datetime import timedelta
 from pathlib import Path
+from typing import LiteralString
 from uuid import uuid4
 
 import pytest
@@ -11,23 +13,28 @@ from psycopg.conninfo import make_conninfo
 from typer.testing import CliRunner, Result
 
 from latch.cli.app import app
+from latch.core.events import RunStarted, RunStopped
+from latch.store.clock import PostgresClock
 from latch.store.database import LOCAL
-
-TASK = "Where is order 1042?"
-LINES = """\
-  1  run_started     'Where is order 1042?'
-  2  action_planned  model {}
-  3  action_settled  happened: '{"type":"use_tool","tool":"look_up_order","arguments":{"order":1042}}'
-  4  action_planned  look_up_order {'order': 1042}
-  5  action_settled  happened: 'One blue mug, delivered'
-  6  action_planned  model {}
-  7  action_settled  happened: '{"type":"answer","text":"Order 1042 is one blue mug, and it was delivered."}'
-  8  run_finished    'Order 1042 is one blue mug, and it was delivered.'
-""".splitlines()  # noqa: E501
+from latch.store.runs import append, overview, start
+from tests.helpers import LINES, TASK
 
 
 def latch(*words: str) -> Result:
     return CliRunner().invoke(app, words)
+
+
+def work(lines: int) -> list[str]:
+    """Starts a real worker, reads this many lines, and presses Ctrl-C."""
+    command = [Path(sys.executable).parent / "latch", "work"]
+    with subprocess.Popen(command, stdout=subprocess.PIPE, text=True) as worker:
+        assert worker.stdout is not None
+        assert worker.stdout.readline().startswith(f"Worker {worker.pid}. ")
+        printed = [worker.stdout.readline().rstrip() for _ in range(lines)]
+        worker.send_signal(signal.SIGINT)
+        assert worker.stdout.read() == "\nStopped. Type `latch work` to carry on.\n"
+    assert worker.returncode == 130
+    return printed
 
 
 @pytest.fixture(autouse=True)
@@ -42,47 +49,123 @@ def test_start_work_and_show() -> None:
     run_id = latch("start", "support", TASK).output.strip()
     assert latch("show", run_id).output.splitlines() == LINES[:1]
 
-    assert latch("work").output.splitlines() == [f"Run {run_id}", *LINES[1:]]
+    assert work(7) == [f"{run_id[:8]}  {line}" for line in LINES[1:]]
     assert latch("show", run_id).output.splitlines() == LINES
 
-    assert latch("work").output == "Nothing to do. Every run is done.\n"
+
+def test_runs_lists_every_run() -> None:
+    assert latch("runs").output == "0 of 0 done\n"
+
+    first = latch("start", "support", TASK).output.strip()
+    work(7)
+    second = latch("start", "support", TASK).output.strip()
+
+    assert latch("runs").output.splitlines() == [
+        f"{first}  support       done      at event 8",
+        f"{second}  support       ready     at event 1",
+        "1 of 2 done",
+    ]
 
 
-def test_work_takes_the_oldest_run_first() -> None:
-    first, second = (latch("start", "support", TASK).output.strip() for _ in range(2))
+async def test_shows_why_a_run_was_stopped(database: AsyncConnection) -> None:
+    now = await PostgresClock(database).now()
+    run_id = await start(database, RunStarted(agent="support", task=TASK), now)
+    stopped = RunStopped(reason="It wasn't finished after 50 steps")
+    await append(database, run_id, 0, stopped, "stopped")
 
-    assert latch("work").output.startswith(f"Run {first}")
-    assert latch("work").output.startswith(f"Run {second}")
+    runs = (await asyncio.to_thread(latch, "runs")).output
+    assert runs.splitlines() == [f"{run_id}  support       stopped   at event 2", "0 of 1 done"]
+    shown = (await asyncio.to_thread(latch, "show", str(run_id))).output
+    assert shown.splitlines()[1:] == ["  2  run_stopped     It wasn't finished after 50 steps"]
 
 
-def test_carries_on_after_ctrl_c(monkeypatch: pytest.MonkeyPatch) -> None:
-    run_id = latch("start", "support", TASK).output.strip()
+@pytest.mark.parametrize("command", ["work", "runs"])
+def test_says_when_postgres_is_not_there(monkeypatch: pytest.MonkeyPatch, command: str) -> None:
+    monkeypatch.setenv("LATCH_DATABASE_URL", "postgresql://127.0.0.1:1/latch")
 
-    # The real command, with the example's agent, which waits a second before it answers.
+    result = latch(command)
+
+    assert result.exit_code == 1
+    assert result.stderr.startswith("Can't use Postgres. Is it running?\n")
+    assert result.stdout == ""
+
+
+@pytest.mark.parametrize(("setting", "seconds"), [("", 30), ("0.5", 0.5), ("90", 90)])
+def test_a_setting_says_how_long_a_lease_is(
+    monkeypatch: pytest.MonkeyPatch, setting: str, seconds: float
+) -> None:
+    told: list[object] = []
+
+    async def pretend_to_work(*everything: object) -> None:
+        told.append(everything[2])
+
+    monkeypatch.setenv("LATCH_LEASE", setting)
+    monkeypatch.setattr("latch.cli.app.work", pretend_to_work)
+    latch("work")
+
+    assert told == [timedelta(seconds=seconds)]
+
+
+@pytest.mark.parametrize("setting", ["soon", "0", "-5", "inf", "nan"])
+def test_says_when_the_lease_makes_no_sense(monkeypatch: pytest.MonkeyPatch, setting: str) -> None:
+    monkeypatch.setenv("LATCH_LEASE", setting)
+
+    result = latch("work")
+
+    assert result.exit_code == 1
+    assert result.output == (
+        f"LATCH_LEASE has to be a number of seconds above 0, not {setting!r}\n"
+    )
+
+
+async def test_carries_on_after_ctrl_c(
+    database: AsyncConnection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clock = PostgresClock(database)
+    run_id = await start(database, RunStarted(agent="support", task=TASK), await clock.now())
+
+    # The example's agent waits a second before it answers, so this stops it in the middle.
     monkeypatch.setenv("LATCH_AGENTS", "examples.support.agent")
-    command = [Path(sys.executable).parent / "latch", "work"]
-    with subprocess.Popen(command, stdout=subprocess.PIPE, text=True) as worker:
-        assert worker.stdout is not None
-        assert [worker.stdout.readline().rstrip() for _ in range(2)] == [f"Run {run_id}", LINES[1]]
-        worker.send_signal(signal.SIGINT)
-        assert "Type `latch work` to carry on." in worker.stdout.read()
-    assert worker.returncode == 130
+    assert work(1) == [f"{str(run_id)[:8]}  {LINES[1]}"]
+    assert await overview(database, await clock.now()) == [(run_id, "support", 2, "ready")]
 
     monkeypatch.setenv("LATCH_AGENTS", "tests.quick")
-    assert latch("work").output.splitlines() == [f"Run {run_id}", *LINES[2:]]
+    assert work(6) == [f"{str(run_id)[:8]}  {line}" for line in LINES[2:]]
 
 
-def test_says_when_there_is_no_such_agent(monkeypatch: pytest.MonkeyPatch) -> None:
-    wrong_name = latch("start", "suport", TASK)
+async def test_says_when_there_is_no_such_agent(
+    database: AsyncConnection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    wrong_name = await asyncio.to_thread(latch, "start", "suport", TASK)
     assert wrong_name.exit_code == 1
-    assert "There is no agent 'suport' in tests.quick, only: support" in wrong_name.output
+    assert wrong_name.output == "There is no agent 'suport', only: support\n"
 
     monkeypatch.setenv("LATCH_AGENTS", "no.such.module")
-    wrong_module = latch("start", "support", TASK)
-    assert wrong_module.exit_code == 1
-    assert "Can't load the agents in no.such.module" in wrong_module.output
+    for command in (["start", "support", TASK], ["work"]):
+        wrong_module = await asyncio.to_thread(latch, *command)
+        assert wrong_module.exit_code == 1
+        assert "Can't load the agents in no.such.module" in wrong_module.output
 
-    assert latch("work").output == "Nothing to do. Every run is done.\n"
+    cursor = await database.execute("SELECT id FROM runs")
+    assert await cursor.fetchall() == []
+
+
+async def test_one_bad_run_does_not_stop_the_worker(
+    database: AsyncConnection, capfd: pytest.CaptureFixture[str]
+) -> None:
+    clock = PostgresClock(database)
+    bad = await start(database, RunStarted(agent="gone", task=TASK), await clock.now())
+    good = await start(database, RunStarted(agent="support", task=TASK), await clock.now())
+
+    assert work(7) == [f"{str(good)[:8]}  {line}" for line in LINES[1:]]
+
+    assert capfd.readouterr().err == (
+        f"{str(bad)[:8]}  Trying again in a minute."
+        " LookupError: There is no agent 'gone', only: support\n"
+    )
+    assert sorted(await overview(database, await clock.now())) == sorted(
+        [(bad, "gone", 1, "asleep"), (good, "support", 8, "done")]
+    )
 
 
 def test_says_when_there_is_no_such_run() -> None:
@@ -94,10 +177,15 @@ def test_says_when_there_is_no_such_run() -> None:
     assert result.output == f"There is no run {run_id}\n"
 
 
-async def test_says_when_the_tables_are_missing(database: AsyncConnection) -> None:
-    await database.execute("DROP TABLE events, runs")
+@pytest.mark.parametrize(
+    "old", ["DROP TABLE events, runs", "ALTER TABLE runs DROP wake_at"], ids=["missing", "too old"]
+)
+async def test_says_when_the_tables_need_an_update(
+    database: AsyncConnection, old: LiteralString
+) -> None:
+    await database.execute(old)
 
     result = await asyncio.to_thread(latch, "work")
 
     assert result.exit_code == 1
-    assert result.output == "Latch's tables aren't there yet. Type `latch migrate` first.\n"
+    assert result.stderr == ("Latch's tables are missing or too old. Type `latch migrate` first.\n")
