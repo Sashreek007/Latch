@@ -24,9 +24,11 @@ from latch.core.events import (
 )
 from latch.store.clock import PostgresClock
 from latch.store.database import connect, connect_again
-from latch.store.migrate import migrate
+from latch.store.migrate import migrate, new_files
 from latch.store.runs import LEASE, history, overview, start
 from latch.worker.loop import Agent, work
+
+MIGRATE = "Latch's tables are missing or too old. Type `latch migrate` first."
 
 app = typer.Typer(no_args_is_help=True, add_completion=False)
 
@@ -93,7 +95,10 @@ def start_a_worker() -> None:
     load_agents()  # stops here if they can't be loaded, because then no run would work
 
     async def command() -> None:
-        connection = await connect(lease)  # stops here if it's wrong from the start
+        async with await connect(lease) as connection:  # stops here if something is wrong already
+            if await new_files(connection):
+                fail(MIGRATE)
+        connection = await connect(lease)
         typer.echo(f"Worker {os.getpid()}. It looks for runs until you press Ctrl-C.")
         while True:
             try:
@@ -151,7 +156,7 @@ def run(command: Coroutine[Any, Any, None]) -> None:
     except OperationalError as error:
         fail(f"Can't use Postgres. Is it running?\n{error}")
     except (UndefinedTable, UndefinedColumn):
-        fail("Latch's tables are missing or too old. Type `latch migrate` first.")
+        fail(MIGRATE)
 
 
 def fail(message: str) -> NoReturn:

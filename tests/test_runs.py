@@ -65,7 +65,7 @@ async def test_leaves_other_runs_alone(database: AsyncConnection, run_id: UUID) 
 async def test_many_writers_never_share_a_number(database: AsyncConnection, run_id: UUID) -> None:
     async def write() -> int:
         async with await another(database) as mine:
-            return await append(mine, run_id, 0, PLANNED, "ready")
+            return await append(mine, run_id, 0, STARTED, "ready")
 
     numbers = await asyncio.gather(*(write() for _ in range(10)))
 
@@ -82,9 +82,10 @@ async def test_a_result_with_an_odd_character_can_be_saved(
     database: AsyncConnection, run_id: UUID, odd: str
 ) -> None:
     settled = ActionSettled(action_id="a1", outcome="happened", result=f"a{odd}b")
+    await append(database, run_id, 0, PLANNED, "ready")
     await append(database, run_id, 0, settled, "ready")
 
-    cursor = await database.execute("SELECT data ->> 'result' FROM events WHERE seq = 2")
+    cursor = await database.execute("SELECT data ->> 'result' FROM events WHERE seq = 3")
     assert await cursor.fetchone() == ("a�b",)
 
 

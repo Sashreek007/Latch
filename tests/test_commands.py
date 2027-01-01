@@ -178,7 +178,14 @@ def test_says_when_there_is_no_such_run() -> None:
 
 
 @pytest.mark.parametrize(
-    "old", ["DROP TABLE events, runs", "ALTER TABLE runs DROP wake_at"], ids=["missing", "too old"]
+    "old",
+    [
+        "DROP TABLE events, actions, runs",
+        "DROP TABLE migrations",
+        "ALTER TABLE runs DROP wake_at",
+        "DELETE FROM migrations WHERE name = '004_actions.sql'",
+    ],
+    ids=["missing", "never migrated", "too old", "one file is new"],
 )
 async def test_says_when_the_tables_need_an_update(
     database: AsyncConnection, old: LiteralString
