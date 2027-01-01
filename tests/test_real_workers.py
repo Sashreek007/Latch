@@ -126,3 +126,27 @@ async def test_the_others_finish_the_run_of_a_killed_worker(
 
     await wait_until_left(database, 0)
     await check(database, run_ids)
+
+
+async def test_a_frozen_worker_wakes_up_too_late(
+    database: AsyncConnection, start_worker: StartWorker
+) -> None:
+    run_ids = await start_runs(database, 2)
+    sleeper = await start_worker("tests.late")
+    await asyncio.sleep(0.5)  # now it's in the middle of a step, waiting for its model
+
+    sleeper.process.send_signal(signal.SIGSTOP)
+    printed = sleeper.lines()
+    places = [place for *_, place in await not_done(database)]
+    assert sorted(places) == ["borrowed", "ready"]
+
+    helper = await start_worker("tests.slow")
+    await wait_until_left(database, 0)
+    assert sleeper.lines() == printed  # it really was frozen, so the helper did all of this
+    helper.process.kill()
+
+    # It wakes up with an answer for a run that is done. And now it's the only worker.
+    sleeper.process.send_signal(signal.SIGCONT)
+    run_ids += await start_runs(database, 1)
+    await wait_until_left(database, 0)
+    await check(database, run_ids)
