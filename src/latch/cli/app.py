@@ -5,6 +5,7 @@ import importlib
 import os
 import sys
 from collections.abc import Coroutine
+from datetime import timedelta
 from importlib import metadata
 from typing import Annotated, Any, NoReturn
 from uuid import UUID
@@ -14,9 +15,10 @@ from psycopg import OperationalError
 from psycopg.errors import UndefinedColumn, UndefinedTable
 
 from latch.core.events import ActionPlanned, ActionSettled, Event, RunFinished, RunStarted
+from latch.store.clock import PostgresClock
 from latch.store.database import connect
 from latch.store.migrate import migrate
-from latch.store.runs import history, overview, start
+from latch.store.runs import LEASE, history, overview, start
 from latch.worker.loop import Agent, work
 
 app = typer.Typer(no_args_is_help=True, add_completion=False)
@@ -60,7 +62,8 @@ def start_a_run(agent: str, task: str) -> None:
     async def command() -> None:
         find_agent(agent)  # stops here if there's no such agent
         async with await connect() as connection:
-            typer.echo(await start(connection, RunStarted(agent=agent, task=task)))
+            now = await PostgresClock(connection).now()
+            typer.echo(await start(connection, RunStarted(agent=agent, task=task), now))
 
     run(command())
 
@@ -72,10 +75,12 @@ def start_a_worker() -> None:
     def saved(run_id: UUID, number: int, event: Event) -> None:
         typer.echo(f"{str(run_id)[:8]}  {describe(number, event)}")
 
+    lease = read_lease()
+
     async def command() -> None:
         async with await connect() as connection:
             typer.echo(f"Worker {os.getpid()}. It looks for runs until you press Ctrl-C.")
-            await work(connection, find_agent, saved)
+            await work(connection, PostgresClock(connection), lease, find_agent, saved)
 
     try:
         run(command())
@@ -90,7 +95,7 @@ def list_runs() -> None:
 
     async def command() -> None:
         async with await connect() as connection:
-            runs = await overview(connection)
+            runs = await overview(connection, await PostgresClock(connection).now())
         for run_id, agent, events, place in runs:
             typer.echo(f"{run_id}  {agent:12}  {place:8}  at event {events}")
         done = sum(place == "done" for *_, place in runs)
@@ -128,6 +133,20 @@ def run(command: Coroutine[Any, Any, None]) -> None:
 def fail(message: str) -> NoReturn:
     typer.echo(message, err=True)
     raise typer.Exit(1)
+
+
+def read_lease() -> timedelta:
+    """How long a worker borrows a run, in seconds."""
+    text = os.environ.get("LATCH_LEASE")
+    if not text:
+        return LEASE
+    try:
+        lease = timedelta(seconds=float(text))
+    except (ValueError, OverflowError):
+        lease = timedelta(0)
+    if lease <= timedelta(0):
+        fail(f"LATCH_LEASE has to be a number of seconds above 0, not {text!r}")
+    return lease
 
 
 def find_agent(name: str) -> Agent:

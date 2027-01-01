@@ -1,6 +1,4 @@
 import asyncio
-from datetime import timedelta
-from typing import LiteralString
 from uuid import UUID, uuid4
 
 import pytest
@@ -8,8 +6,8 @@ from psycopg import AsyncConnection
 
 from latch.core.events import ActionPlanned, ActionSettled, Event, RunFinished, RunStarted
 from latch.core.state import apply, fold
-from latch.store.runs import append, claim, history, overview, put_back, start
-from tests.helpers import another
+from latch.store.runs import LostLease, append, claim, history, overview, put_back, renew, start
+from tests.helpers import NOON, after, another
 
 STARTED = RunStarted(agent="support", task="My mug arrived broken")
 PLANNED = ActionPlanned(action_id="a1", tool="look_up_order", arguments={"order": 1042})
@@ -20,7 +18,7 @@ FINISHED = RunFinished(answer="A new mug is on its way.")
 @pytest.fixture
 async def run_id(database: AsyncConnection) -> UUID:
     """A run that has just started."""
-    return await start(database, STARTED)
+    return await start(database, STARTED, NOON)
 
 
 async def saved(database: AsyncConnection) -> list[tuple[str, int, str]]:
@@ -32,7 +30,7 @@ async def saved(database: AsyncConnection) -> list[tuple[str, int, str]]:
 
 
 async def test_starts_with_one_event(database: AsyncConnection) -> None:
-    await start(database, STARTED)
+    await start(database, STARTED, NOON)
 
     assert await saved(database) == [("ready", 2, "run_started")]
 
@@ -49,7 +47,7 @@ async def test_saves_the_event_and_the_status(database: AsyncConnection, run_id:
 
 
 async def test_leaves_other_runs_alone(database: AsyncConnection, run_id: UUID) -> None:
-    other = await start(database, STARTED)
+    other = await start(database, STARTED, NOON)
     await append(database, run_id, FINISHED, "done")
 
     cursor = await database.execute("SELECT status, next_seq FROM runs WHERE id = %s", [other])
@@ -103,7 +101,7 @@ async def test_a_crash_while_starting_leaves_no_run(
     monkeypatch.setattr("latch.store.runs.to_json", crash)
 
     with pytest.raises(RuntimeError):
-        await start(database, STARTED)
+        await start(database, STARTED, NOON)
 
     assert await saved(database) == []
 
@@ -111,7 +109,7 @@ async def test_a_crash_while_starting_leaves_no_run(
 async def test_history_gives_the_events_back_in_order(
     database: AsyncConnection, run_id: UUID
 ) -> None:
-    await append(database, await start(database, STARTED), FINISHED, "done")  # another run
+    await append(database, await start(database, STARTED, NOON), FINISHED, "done")  # another run
     await append(database, run_id, PLANNED, "ready")
     await append(database, run_id, SETTLED, "ready")
     await append(database, run_id, FINISHED, "done")
@@ -142,59 +140,84 @@ async def test_a_new_worker_knows_what_the_old_one_knew(
 
 
 async def test_claims_the_run_that_has_waited_longest(database: AsyncConnection) -> None:
-    first = await start(database, STARTED)
-    second = await start(database, RunStarted(agent="refunds", task="I paid twice"))
+    first = await start(database, STARTED, after(0))
+    second = await start(database, RunStarted(agent="refunds", task="I paid twice"), after(1))
     # Postgres may return rows in any order. This makes it start with the second run.
     await database.execute("UPDATE runs SET agent = agent WHERE id = %s", [first])
 
-    assert await claim(database) == (first, "support")
-    await put_back(database, first)
-    assert await claim(database) == (second, "refunds")
-    assert await claim(database) == (first, "support")
-    assert await claim(database) is None
+    assert await claim(database, after(2)) == (first, "support", 1)
+    await put_back(database, first, 1, after(3))
+    assert await claim(database, after(4)) == (second, "refunds", 1)
+    assert await claim(database, after(4)) == (first, "support", 2)
+    assert await claim(database, after(4)) is None
 
-    await put_back(database, second)
-    assert await claim(database) == (second, "refunds")
-    assert await claim(database) is None  # the first one is still borrowed
-
-
-async def test_claims_only_a_run_that_is_ready(database: AsyncConnection) -> None:
-    async def add(change: LiteralString) -> UUID:
-        run_id = await start(database, STARTED)
-        await database.execute(f"UPDATE runs SET {change} WHERE id = %s", [run_id])
-        return run_id
-
-    await add("status = 'done'")
-    await add("wake_at = now() + interval '1 minute'")
-    await add("lease_ends_at = now() + interval '1 minute'")
-    left_behind = await add("lease_ends_at = now() - interval '1 second'")
-
-    assert await claim(database) == (left_behind, "support")
-    assert await claim(database) is None
+    await put_back(database, second, 1, after(5))
+    assert await claim(database, after(6)) == (second, "refunds", 2)
+    assert await claim(database, after(6)) is None  # the first one is still borrowed
 
 
-async def test_a_claim_is_for_30_seconds(database: AsyncConnection, run_id: UUID) -> None:
-    other = await start(database, STARTED)
-    await claim(database)
+async def test_a_claim_ends_after_30_seconds(database: AsyncConnection) -> None:
+    run_id = await start(database, STARTED, NOON)
 
-    cursor = await database.execute(
-        "SELECT id, lease_ends_at - now() FROM runs ORDER BY lease_ends_at NULLS LAST"
-    )
-    (claimed, left), not_claimed = await cursor.fetchall()
+    assert await claim(database, NOON) == (run_id, "support", 1)
+    assert await claim(database, after(29.9)) is None
+    assert await claim(database, after(30)) == (run_id, "support", 2)
 
-    assert claimed == run_id
-    assert timedelta(seconds=25) < left <= timedelta(seconds=30)
-    assert not_claimed == (other, None)
+
+async def test_renews_only_its_own_run(database: AsyncConnection) -> None:
+    first = await start(database, STARTED, after(0))
+    second = await start(database, STARTED, after(1))
+    assert await claim(database, after(2)) == (first, "support", 1)
+    assert await claim(database, after(2)) == (second, "support", 1)
+
+    await renew(database, first, 1, after(20))
+
+    assert await claim(database, after(49.9)) == (second, "support", 2)
+    assert await claim(database, after(49.9)) is None
+    assert await claim(database, after(50)) == (first, "support", 2)
+
+
+async def test_cannot_renew_a_run_that_another_worker_has(
+    database: AsyncConnection, run_id: UUID
+) -> None:
+    await claim(database, NOON)
+    await renew(database, run_id, 1, after(40))  # late, but nobody else wanted the run
+
+    assert await claim(database, after(80)) == (run_id, "support", 2)
+    with pytest.raises(LostLease):
+        await renew(database, run_id, 1, after(81))
+    await renew(database, run_id, 2, after(81))
+
+
+async def test_cannot_put_back_a_run_that_another_worker_has(
+    database: AsyncConnection, run_id: UUID
+) -> None:
+    await claim(database, NOON)
+    assert await claim(database, after(40)) == (run_id, "support", 2)
+
+    await put_back(database, run_id, 1, after(41))
+
+    assert await claim(database, after(41)) is None
+
+
+async def test_never_claims_a_run_that_is_done_or_asleep(database: AsyncConnection) -> None:
+    done = await start(database, STARTED, NOON)
+    await append(database, done, FINISHED, "done")
+    asleep = await start(database, STARTED, after(60))
+
+    assert await claim(database, after(59.9)) is None
+    assert await claim(database, after(60)) == (asleep, "support", 1)
+    assert await claim(database, after(60)) is None
 
 
 async def test_many_workers_never_get_the_same_run(database: AsyncConnection) -> None:
-    runs = {await start(database, STARTED) for _ in range(20)}
+    runs = {await start(database, STARTED, NOON) for _ in range(20)}
     everyone = asyncio.Barrier(25)
 
     async def ask() -> UUID | None:
         async with await another(database) as mine:
             await everyone.wait()  # so that they all ask at the same moment
-            found = await claim(mine)
+            found = await claim(mine, NOON)
             return found[0] if found else None
 
     found = await asyncio.gather(*(ask() for _ in range(25)))
@@ -204,36 +227,38 @@ async def test_many_workers_never_get_the_same_run(database: AsyncConnection) ->
 
 
 async def test_nobody_waits_for_a_slow_worker(database: AsyncConnection, run_id: UUID) -> None:
-    other = await start(database, STARTED)
+    other = await start(database, STARTED, NOON)
 
     async with await another(database) as slow, slow.transaction():
-        assert await claim(slow) == (run_id, "support")  # and it isn't finished with that yet
+        assert await claim(slow, NOON) == (run_id, "support", 1)  # it isn't finished with that yet
 
         async with asyncio.timeout(2):
-            assert await claim(database) == (other, "support")
+            assert await claim(database, NOON) == (other, "support", 1)
 
 
 async def test_the_overview_says_where_each_run_is(database: AsyncConnection) -> None:
-    done, borrowed, asleep, left_behind, ready = [await start(database, STARTED) for _ in range(5)]
-    refund = await start(database, RunStarted(agent="refunds", task="I paid twice"))
-
-    async def change(run_id: UUID, what: LiteralString) -> None:
-        await database.execute(f"UPDATE runs SET {what} WHERE id = %s", [run_id])
+    left_behind = await start(database, STARTED, NOON)
+    await claim(database, NOON)  # by a worker that dies
 
     # A run that's done is still borrowed for a moment, until its worker puts it back.
-    await change(done, "lease_ends_at = now() + interval '1 minute'")
+    done = await start(database, STARTED, NOON)
+    await claim(database, after(20))
     await append(database, done, FINISHED, "done")
-    await change(borrowed, "lease_ends_at = now() + interval '1 minute'")
-    await change(asleep, "wake_at = now() + interval '1 minute'")
-    await change(left_behind, "lease_ends_at = now() - interval '1 second'")
-    # Postgres may return rows in any order. This makes the oldest event the last one.
-    await database.execute("UPDATE events SET at = at WHERE run_id = %s", [done])
 
-    assert await overview(database) == [
+    borrowed = await start(database, STARTED, NOON)
+    await claim(database, after(20))
+    refund = await start(database, RunStarted(agent="refunds", task="I paid twice"), NOON)
+    asleep = await start(database, STARTED, after(60))
+    # Postgres may return rows in any order. This makes the oldest run the last one.
+    await database.execute("UPDATE runs SET agent = agent WHERE id = %s", [left_behind])
+    await database.execute("UPDATE events SET at = at WHERE run_id = %s", [left_behind])
+
+    assert await overview(database, after(45)) == [
+        (left_behind, "support", 1, "ready"),
         (done, "support", 2, "done"),
         (borrowed, "support", 1, "borrowed"),
-        (asleep, "support", 1, "asleep"),
-        (left_behind, "support", 1, "ready"),
-        (ready, "support", 1, "ready"),
         (refund, "refunds", 1, "ready"),
+        (asleep, "support", 1, "asleep"),
     ]
+    later = await overview(database, after(60))
+    assert [place for *_, place in later] == ["ready", "done", "ready", "ready", "ready"]

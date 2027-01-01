@@ -15,7 +15,7 @@ uv run latch start support "Where is order 1042?"
 uv run latch work          # press Ctrl-C halfway, then type it again
 ```
 
-`latch work` keeps looking for runs until you press Ctrl-C. If you press it in the middle of a step, another worker can take that run after 30 seconds.
+`latch work` keeps looking for runs until you press Ctrl-C. Then it gives its run back, and another worker can carry on right away. If a worker crashes, that takes up to 30 seconds.
 
 `uv run latch runs` lists all runs and where each one is. `uv run latch show` and a run's id prints everything that happened in it.
 

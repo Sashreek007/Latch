@@ -2,6 +2,7 @@ import asyncio
 import signal
 import subprocess
 import sys
+from datetime import timedelta
 from pathlib import Path
 from typing import LiteralString
 from uuid import uuid4
@@ -13,8 +14,9 @@ from typer.testing import CliRunner, Result
 
 from latch.cli.app import app
 from latch.core.events import RunStarted
+from latch.store.clock import PostgresClock
 from latch.store.database import LOCAL
-from latch.store.runs import start
+from latch.store.runs import overview, start
 
 TASK = "Where is order 1042?"
 LINES = """\
@@ -76,15 +78,44 @@ def test_runs_lists_every_run() -> None:
     ]
 
 
+@pytest.mark.parametrize(("setting", "seconds"), [("", 30), ("0.5", 0.5), ("90", 90)])
+def test_a_setting_says_how_long_a_lease_is(
+    monkeypatch: pytest.MonkeyPatch, setting: str, seconds: float
+) -> None:
+    told: list[object] = []
+
+    async def pretend_to_work(*everything: object) -> None:
+        told.append(everything[2])
+
+    monkeypatch.setenv("LATCH_LEASE", setting)
+    monkeypatch.setattr("latch.cli.app.work", pretend_to_work)
+    latch("work")
+
+    assert told == [timedelta(seconds=seconds)]
+
+
+@pytest.mark.parametrize("setting", ["soon", "0", "-5", "inf", "nan"])
+def test_says_when_the_lease_makes_no_sense(monkeypatch: pytest.MonkeyPatch, setting: str) -> None:
+    monkeypatch.setenv("LATCH_LEASE", setting)
+
+    result = latch("work")
+
+    assert result.exit_code == 1
+    assert result.output == (
+        f"LATCH_LEASE has to be a number of seconds above 0, not {setting!r}\n"
+    )
+
+
 async def test_carries_on_after_ctrl_c(
     database: AsyncConnection, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    run_id = await start(database, RunStarted(agent="support", task=TASK))
+    clock = PostgresClock(database)
+    run_id = await start(database, RunStarted(agent="support", task=TASK), await clock.now())
 
     # The example's agent waits a second before it answers, so this stops it in the middle.
     monkeypatch.setenv("LATCH_AGENTS", "examples.support.agent")
     assert work(1) == [f"{str(run_id)[:8]}  {LINES[1]}"]
-    await database.execute("UPDATE runs SET lease_ends_at = now()")  # 30 seconds later
+    assert await overview(database, await clock.now()) == [(run_id, "support", 2, "ready")]
 
     monkeypatch.setenv("LATCH_AGENTS", "tests.quick")
     assert work(6) == [f"{str(run_id)[:8]}  {line}" for line in LINES[2:]]
