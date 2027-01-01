@@ -86,7 +86,7 @@ def start_a_worker() -> None:
     load_agents()  # stops here if they can't be loaded, because then no run would work
 
     async def command() -> None:
-        async with await connect() as connection:
+        async with await connect(lease) as connection:
             typer.echo(f"Worker {os.getpid()}. It looks for runs until you press Ctrl-C.")
             await work(connection, PostgresClock(connection), lease, find_agent, saved, failed)
 

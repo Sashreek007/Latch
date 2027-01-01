@@ -80,7 +80,7 @@ async def not_done(database: AsyncConnection) -> list[tuple[UUID, str, int, str]
 
 
 async def wait_until_left(database: AsyncConnection, how_many: int) -> None:
-    async with asyncio.timeout(30):
+    async with asyncio.timeout(20):
         while len(await not_done(database)) > how_many:
             await asyncio.sleep(0.05)
 
@@ -149,4 +149,18 @@ async def test_a_frozen_worker_wakes_up_too_late(
     sleeper.process.send_signal(signal.SIGCONT)
     run_ids += await start_runs(database, 1)
     await wait_until_left(database, 0)
+    await check(database, run_ids)
+
+
+async def test_a_worker_frozen_in_the_middle_of_a_save_blocks_nobody(
+    database: AsyncConnection, start_worker: StartWorker
+) -> None:
+    run_ids = await start_runs(database, 2)
+    sleeper = await start_worker("tests.halfway")
+    await start_worker("tests.slow")
+
+    await wait_until_left(database, 0)
+
+    sleeper.process.send_signal(signal.SIGCONT)
+    assert sleeper.process.wait(10) == 1  # Postgres has hung up on it, so it stops
     await check(database, run_ids)
