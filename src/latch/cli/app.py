@@ -14,6 +14,7 @@ from psycopg import OperationalError
 from psycopg.errors import UndefinedColumn, UndefinedTable
 
 from latch.core.events import ActionPlanned, ActionSettled, Event, RunFinished, RunStarted
+from latch.store.clock import PostgresClock
 from latch.store.database import connect
 from latch.store.migrate import migrate
 from latch.store.runs import history, overview, start
@@ -60,7 +61,8 @@ def start_a_run(agent: str, task: str) -> None:
     async def command() -> None:
         find_agent(agent)  # stops here if there's no such agent
         async with await connect() as connection:
-            typer.echo(await start(connection, RunStarted(agent=agent, task=task)))
+            now = await PostgresClock(connection).now()
+            typer.echo(await start(connection, RunStarted(agent=agent, task=task), now))
 
     run(command())
 
@@ -75,7 +77,7 @@ def start_a_worker() -> None:
     async def command() -> None:
         async with await connect() as connection:
             typer.echo(f"Worker {os.getpid()}. It looks for runs until you press Ctrl-C.")
-            await work(connection, find_agent, saved)
+            await work(connection, PostgresClock(connection), find_agent, saved)
 
     try:
         run(command())
@@ -90,7 +92,7 @@ def list_runs() -> None:
 
     async def command() -> None:
         async with await connect() as connection:
-            runs = await overview(connection)
+            runs = await overview(connection, await PostgresClock(connection).now())
         for run_id, agent, events, place in runs:
             typer.echo(f"{run_id}  {agent:12}  {place:8}  at event {events}")
         done = sum(place == "done" for *_, place in runs)

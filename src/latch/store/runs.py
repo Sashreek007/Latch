@@ -1,5 +1,6 @@
 """Saves runs and what happened in them."""
 
+from datetime import datetime
 from uuid import UUID, uuid4
 
 from psycopg import AsyncConnection
@@ -8,13 +9,13 @@ from latch.core.events import Event, RunStarted, from_json, to_json
 from latch.core.state import Status
 
 
-async def start(connection: AsyncConnection, started: RunStarted) -> UUID:
+async def start(connection: AsyncConnection, started: RunStarted, now: datetime) -> UUID:
     """Saves a new run with its first event, and returns the run's id."""
     run_id = uuid4()
     async with connection.transaction():
         await connection.execute(
-            "INSERT INTO runs (id, agent, status) VALUES (%s, %s, 'ready')",
-            [run_id, started.agent],
+            "INSERT INTO runs (id, agent, status, wake_at) VALUES (%s, %s, 'ready', %s)",
+            [run_id, started.agent, now],
         )
         await append(connection, run_id, started, "ready")
     return run_id
@@ -51,44 +52,46 @@ async def history(connection: AsyncConnection, run_id: UUID) -> list[Event]:
     return [from_json(text) for (text,) in rows]
 
 
-async def claim(connection: AsyncConnection) -> tuple[UUID, str] | None:
+async def claim(connection: AsyncConnection, now: datetime) -> tuple[UUID, str] | None:
     """Borrows the run that has waited longest. Returns its id and agent, or None if none is ready.
 
     Two workers that ask at the same moment never get the same run.
     """
     cursor = await connection.execute(
-        "UPDATE runs SET lease_ends_at = now() + interval '30 seconds'"
+        "UPDATE runs SET lease_ends_at = %(now)s + interval '30 seconds'"
         " WHERE id = ("
         "  SELECT id FROM runs"
         "  WHERE status = 'ready'"  # there's something to do
-        "  AND wake_at <= now()"  # it isn't asleep
-        "  AND (lease_ends_at IS NULL OR lease_ends_at <= now())"  # nobody has it
+        "  AND wake_at <= %(now)s"  # it isn't asleep
+        "  AND (lease_ends_at IS NULL OR lease_ends_at <= %(now)s)"  # nobody has it
         "  ORDER BY wake_at LIMIT 1"
         "  FOR UPDATE SKIP LOCKED"  # don't wait for a run that someone is taking right now
         " )"
-        " RETURNING id, agent"
+        " RETURNING id, agent",
+        {"now": now},
     )
     return await cursor.fetchone()
 
 
-async def put_back(connection: AsyncConnection, run_id: UUID) -> None:
+async def put_back(connection: AsyncConnection, run_id: UUID, now: datetime) -> None:
     """Gives the run back. It goes to the end of the line, so the others get their turn first."""
     await connection.execute(
-        "UPDATE runs SET lease_ends_at = NULL, wake_at = now() WHERE id = %s", [run_id]
+        "UPDATE runs SET lease_ends_at = NULL, wake_at = %s WHERE id = %s", [now, run_id]
     )
 
 
-async def overview(connection: AsyncConnection) -> list[tuple[UUID, str, int, str]]:
+async def overview(connection: AsyncConnection, now: datetime) -> list[tuple[UUID, str, int, str]]:
     """Each run's id, its agent, how many events it has and where it is. The oldest comes first."""
     cursor = await connection.execute(
         "SELECT id, agent, next_seq - 1,"
         " CASE"
         "  WHEN status = 'done' THEN 'done'"
-        "  WHEN lease_ends_at > now() THEN 'borrowed'"
-        "  WHEN wake_at > now() THEN 'asleep'"
+        "  WHEN lease_ends_at > %(now)s THEN 'borrowed'"
+        "  WHEN wake_at > %(now)s THEN 'asleep'"
         "  ELSE 'ready'"
         " END"
         " FROM runs JOIN events ON run_id = id AND seq = 1"
-        " ORDER BY at"
+        " ORDER BY at",
+        {"now": now},
     )
     return await cursor.fetchall()

@@ -11,6 +11,7 @@ from latch.core.events import ActionPlanned, ActionSettled, Event, RunFinished
 from latch.core.state import apply, fold
 from latch.core.steps import MODEL, Do, Finish, Plan, next_step
 from latch.models.scripted import ScriptedModel
+from latch.store.clock import Clock
 from latch.store.runs import append, claim, history, put_back
 
 LOOK_AGAIN = 1  # seconds, when there was nothing to claim
@@ -25,29 +26,31 @@ class Agent:
 
 async def work(
     connection: AsyncConnection,
+    clock: Clock,
     find_agent: Callable[[str], Agent],
     saved: Callable[[UUID, int, Event], None],
 ) -> None:
     """Never ends by itself. Calls `saved` for each event, with its run and its number."""
     while True:
-        if not await take_a_turn(connection, find_agent, saved):
+        if not await take_a_turn(connection, clock, find_agent, saved):
             await asyncio.sleep(LOOK_AGAIN)
 
 
 async def take_a_turn(
     connection: AsyncConnection,
+    clock: Clock,
     find_agent: Callable[[str], Agent],
     saved: Callable[[UUID, int, Event], None],
 ) -> bool:
     """Claims a run, does one step and puts it back. False means there was nothing to claim."""
-    claimed = await claim(connection)
+    claimed = await claim(connection, await clock.now())
     if claimed is None:
         return False
 
     run_id, agent = claimed
     if done := await step(connection, find_agent(agent), run_id):
         saved(run_id, *done)
-    await put_back(connection, run_id)
+    await put_back(connection, run_id, await clock.now())
     return True
 
 

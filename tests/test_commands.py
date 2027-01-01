@@ -13,6 +13,7 @@ from typer.testing import CliRunner, Result
 
 from latch.cli.app import app
 from latch.core.events import RunStarted
+from latch.store.clock import PostgresClock
 from latch.store.database import LOCAL
 from latch.store.runs import start
 
@@ -79,7 +80,8 @@ def test_runs_lists_every_run() -> None:
 async def test_carries_on_after_ctrl_c(
     database: AsyncConnection, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    run_id = await start(database, RunStarted(agent="support", task=TASK))
+    now = await PostgresClock(database).now()
+    run_id = await start(database, RunStarted(agent="support", task=TASK), now)
 
     # The example's agent waits a second before it answers, so this stops it in the middle.
     monkeypatch.setenv("LATCH_AGENTS", "examples.support.agent")
