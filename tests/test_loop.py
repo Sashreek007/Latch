@@ -8,6 +8,7 @@ from psycopg.pq import TransactionStatus
 
 from examples.support.tools import look_up_order
 from latch.core.events import ActionPlanned, ActionSettled, Event, RunFinished, RunStarted
+from latch.core.state import Status
 from latch.core.steps import MODEL, Answer, UseTool
 from latch.models.scripted import ScriptedModel
 from latch.store import runs
@@ -166,7 +167,7 @@ async def test_stops_when_another_worker_has_the_run(database: AsyncConnection) 
     clock = PretendClock()
     run_id = await start(database, STARTED, NOON)
     for _ in range(3):
-        await step(database, new_agent(), run_id)
+        await step(database, new_agent(), run_id, 0)
 
     async def falls_asleep(order: int) -> str:
         async with await another(database) as mine:
@@ -235,13 +236,40 @@ async def test_ctrl_c_can_come_at_any_moment(
     assert await claim(database, NOON) is not None
 
 
+async def test_ctrl_c_while_a_save_is_refused(
+    database: AsyncConnection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run_id = await start(database, STARTED, NOON)
+    saving = asyncio.Event()
+
+    async def late_append(
+        connection: AsyncConnection, run_id: UUID, ticket: int, event: Event, status: Status
+    ) -> int:
+        assert await claim(connection, after(40)) == (run_id, "support", 2)
+        saving.set()
+        await asyncio.sleep(0.02)
+        return await runs.append(connection, run_id, ticket, event, status)
+
+    monkeypatch.setattr("latch.worker.loop.append", late_append)
+    worker = asyncio.create_task(work(database, PretendClock(), LEASE, new_agent, ignore))
+    async with asyncio.timeout(5):
+        await saving.wait()
+        worker.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await worker
+
+    # The worker stopped, it saved nothing, and the other one still has the run.
+    assert await history(database, run_id) == WHOLE_RUN[:1]
+    assert await claim(database, after(41)) is None
+
+
 @pytest.mark.parametrize("saved", range(1, 9))
 async def test_a_new_worker_carries_on_after_any_event(
     database: AsyncConnection, saved: int
 ) -> None:
     run_id = await start(database, STARTED, NOON)
     for _ in range(saved - 1):
-        await step(database, new_agent(), run_id)
+        await step(database, new_agent(), run_id, 0)
     assert await history(database, run_id) == WHOLE_RUN[:saved]
 
     await finish(database, PretendClock(), new_agent())

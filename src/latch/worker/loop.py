@@ -56,7 +56,7 @@ async def take_a_turn(
         agent = find_agent(agent_name)
         async with asyncio.TaskGroup() as tasks:
             heartbeat = tasks.create_task(keep_lease(connection, clock, lease, run_id, ticket))
-            done = await step(connection, agent, run_id)
+            done = await step(connection, agent, run_id, ticket)
             heartbeat.cancel()
         if done:
             saved(run_id, *done)
@@ -86,7 +86,9 @@ async def keep_lease(
         await renew(connection, run_id, ticket, await clock.now(), lease)
 
 
-async def step(connection: AsyncConnection, agent: Agent, run_id: UUID) -> tuple[int, Event] | None:
+async def step(
+    connection: AsyncConnection, agent: Agent, run_id: UUID, ticket: int
+) -> tuple[int, Event] | None:
     """Does the next step, saves it and gives it back. None means that the run is done."""
     events = await history(connection, run_id)
     state = fold(events)
@@ -102,7 +104,8 @@ async def step(connection: AsyncConnection, agent: Agent, run_id: UUID) -> tuple
         case None:
             return None
 
-    saving = asyncio.create_task(append(connection, run_id, event, apply(state, event).status))
+    status = apply(state, event).status
+    saving = asyncio.create_task(append(connection, run_id, ticket, event, status))
     try:
         number = await asyncio.shield(saving)
     except asyncio.CancelledError:

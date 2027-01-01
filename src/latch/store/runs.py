@@ -23,22 +23,27 @@ async def start(connection: AsyncConnection, started: RunStarted, now: datetime)
             "INSERT INTO runs (id, agent, status, wake_at) VALUES (%s, %s, 'ready', %s)",
             [run_id, started.agent, now],
         )
-        await append(connection, run_id, started, "ready")
+        await append(connection, run_id, 0, started, "ready")  # nobody has claimed it yet
     return run_id
 
 
-async def append(connection: AsyncConnection, run_id: UUID, event: Event, status: Status) -> int:
-    """Saves the event and the run's new status, both or neither. Returns the event's number."""
+async def append(
+    connection: AsyncConnection, run_id: UUID, ticket: int, event: Event, status: Status
+) -> int:
+    """Saves the event and the run's new status, both or neither. Returns the event's number.
+
+    Saves nothing and raises LostLease if another worker has the run.
+    """
     async with connection.transaction():
         # Anyone else who wants a number for this run waits here until we're done.
         cursor = await connection.execute(
-            "UPDATE runs SET next_seq = next_seq + 1, status = %s WHERE id = %s"
+            "UPDATE runs SET next_seq = next_seq + 1, status = %s WHERE id = %s AND ticket = %s"
             " RETURNING next_seq - 1",
-            [status, run_id],
+            [status, run_id, ticket],
         )
         row = await cursor.fetchone()
         if row is None:
-            raise LookupError(f"There is no run {run_id}")
+            raise LostLease(f"Ticket {ticket} for run {run_id} is too old")
         seq: int = row[0]
         await connection.execute(
             "INSERT INTO events (run_id, seq, data) VALUES (%s, %s, %s)",
@@ -90,7 +95,7 @@ async def renew(
         [now, lease, run_id, ticket],
     )
     if cursor.rowcount == 0:
-        raise LostLease(f"Another worker has run {run_id} now")
+        raise LostLease(f"Ticket {ticket} for run {run_id} is too old")
 
 
 async def put_back(connection: AsyncConnection, run_id: UUID, ticket: int, now: datetime) -> None:
