@@ -2,6 +2,7 @@ import asyncio
 import signal
 import subprocess
 import sys
+from datetime import timedelta
 from pathlib import Path
 from typing import LiteralString
 from uuid import uuid4
@@ -75,6 +76,34 @@ def test_runs_lists_every_run() -> None:
         f"{second}  support       ready     at event 1",
         "1 of 2 done",
     ]
+
+
+@pytest.mark.parametrize(("setting", "seconds"), [("", 30), ("0.5", 0.5), ("90", 90)])
+def test_a_setting_says_how_long_a_lease_is(
+    monkeypatch: pytest.MonkeyPatch, setting: str, seconds: float
+) -> None:
+    told: list[object] = []
+
+    async def pretend_to_work(*everything: object) -> None:
+        told.append(everything[2])
+
+    monkeypatch.setenv("LATCH_LEASE", setting)
+    monkeypatch.setattr("latch.cli.app.work", pretend_to_work)
+    latch("work")
+
+    assert told == [timedelta(seconds=seconds)]
+
+
+@pytest.mark.parametrize("setting", ["soon", "0", "-5", "inf", "nan"])
+def test_says_when_the_lease_makes_no_sense(monkeypatch: pytest.MonkeyPatch, setting: str) -> None:
+    monkeypatch.setenv("LATCH_LEASE", setting)
+
+    result = latch("work")
+
+    assert result.exit_code == 1
+    assert result.output == (
+        f"LATCH_LEASE has to be a number of seconds above 0, not {setting!r}\n"
+    )
 
 
 async def test_carries_on_after_ctrl_c(

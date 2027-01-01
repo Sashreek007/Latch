@@ -6,7 +6,7 @@ from psycopg import AsyncConnection
 
 from latch.core.events import ActionPlanned, ActionSettled, Event, RunFinished, RunStarted
 from latch.core.state import apply, fold
-from latch.store.runs import append, claim, history, overview, put_back, start
+from latch.store.runs import append, claim, history, overview, put_back, renew, start
 from tests.helpers import NOON, after, another
 
 STARTED = RunStarted(agent="support", task="My mug arrived broken")
@@ -162,6 +162,19 @@ async def test_a_claim_ends_after_30_seconds(database: AsyncConnection) -> None:
     assert await claim(database, NOON) == (run_id, "support")
     assert await claim(database, after(29.9)) is None
     assert await claim(database, after(30)) == (run_id, "support")
+
+
+async def test_renews_only_its_own_run(database: AsyncConnection) -> None:
+    first = await start(database, STARTED, after(0))
+    second = await start(database, STARTED, after(1))
+    assert await claim(database, after(2)) == (first, "support")
+    assert await claim(database, after(2)) == (second, "support")
+
+    await renew(database, first, after(20))
+
+    assert await claim(database, after(49.9)) == (second, "support")
+    assert await claim(database, after(49.9)) is None
+    assert await claim(database, after(50)) == (first, "support")
 
 
 async def test_never_claims_a_run_that_is_done_or_asleep(database: AsyncConnection) -> None:

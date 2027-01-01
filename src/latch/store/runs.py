@@ -1,12 +1,14 @@
 """Saves runs and what happened in them."""
 
-from datetime import datetime
+from datetime import datetime, timedelta
 from uuid import UUID, uuid4
 
 from psycopg import AsyncConnection
 
 from latch.core.events import Event, RunStarted, from_json, to_json
 from latch.core.state import Status
+
+LEASE = timedelta(seconds=30)  # how long a worker borrows a run, if nobody says otherwise
 
 
 async def start(connection: AsyncConnection, started: RunStarted, now: datetime) -> UUID:
@@ -52,13 +54,15 @@ async def history(connection: AsyncConnection, run_id: UUID) -> list[Event]:
     return [from_json(text) for (text,) in rows]
 
 
-async def claim(connection: AsyncConnection, now: datetime) -> tuple[UUID, str] | None:
+async def claim(
+    connection: AsyncConnection, now: datetime, lease: timedelta = LEASE
+) -> tuple[UUID, str] | None:
     """Borrows the run that has waited longest. Returns its id and agent, or None if none is ready.
 
     Two workers that ask at the same moment never get the same run.
     """
     cursor = await connection.execute(
-        "UPDATE runs SET lease_ends_at = %(now)s + interval '30 seconds'"
+        "UPDATE runs SET lease_ends_at = %(now)s + %(lease)s"
         " WHERE id = ("
         "  SELECT id FROM runs"
         "  WHERE status = 'ready'"  # there's something to do
@@ -68,9 +72,18 @@ async def claim(connection: AsyncConnection, now: datetime) -> tuple[UUID, str] 
         "  FOR UPDATE SKIP LOCKED"  # don't wait for a run that someone is taking right now
         " )"
         " RETURNING id, agent",
-        {"now": now},
+        {"now": now, "lease": lease},
     )
     return await cursor.fetchone()
+
+
+async def renew(
+    connection: AsyncConnection, run_id: UUID, now: datetime, lease: timedelta = LEASE
+) -> None:
+    """Borrows the run for longer, because its worker is still busy."""
+    await connection.execute(
+        "UPDATE runs SET lease_ends_at = %s + %s WHERE id = %s", [now, lease, run_id]
+    )
 
 
 async def put_back(connection: AsyncConnection, run_id: UUID, now: datetime) -> None:

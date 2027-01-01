@@ -1,5 +1,6 @@
 """Small things that more than one test file needs."""
 
+import asyncio
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
@@ -20,9 +21,17 @@ class PretendClock:
     """It stands still until a test moves it."""
 
     time: datetime = NOON
+    sleeping: int = 0  # how many are waiting for a later time
 
     async def now(self) -> datetime:
         return self.time
+
+    async def sleep(self, seconds: float) -> None:
+        until = self.time + timedelta(seconds=seconds)
+        self.sleeping += 1
+        while self.time < until:
+            await asyncio.sleep(0.001)
+        self.sleeping -= 1
 
     def advance(self, seconds: float) -> None:
         self.time += timedelta(seconds=seconds)

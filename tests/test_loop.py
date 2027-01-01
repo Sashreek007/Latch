@@ -1,5 +1,5 @@
 import asyncio
-import time
+from datetime import datetime, timedelta
 from uuid import UUID
 
 import pytest
@@ -10,7 +10,7 @@ from examples.support.tools import look_up_order
 from latch.core.events import ActionPlanned, ActionSettled, Event, RunFinished, RunStarted
 from latch.core.steps import MODEL, Answer, UseTool
 from latch.models.scripted import ScriptedModel
-from latch.store.runs import claim, history, start
+from latch.store.runs import LEASE, claim, history, start
 from latch.worker.loop import Agent, step, take_a_turn, work
 from tests.helpers import NOON, PretendClock, after, another
 
@@ -40,10 +40,19 @@ def ignore(run_id: UUID, number: int, event: Event) -> None:
     pass
 
 
-async def finish(database: AsyncConnection, clock: PretendClock, agent: Agent) -> None:
+async def finish(
+    database: AsyncConnection, clock: PretendClock, agent: Agent, lease: timedelta = LEASE
+) -> None:
     """Works until there's nothing left to claim."""
-    while await take_a_turn(database, clock, lambda name: agent, ignore):
+    while await take_a_turn(database, clock, lease, lambda name: agent, ignore):
         pass
+
+
+async def lease_ends_at(database: AsyncConnection) -> datetime | None:
+    """For a test with only one run."""
+    cursor = await database.execute("SELECT lease_ends_at FROM runs")
+    [(ends,)] = await cursor.fetchall()
+    return ends
 
 
 async def test_two_runs_take_turns_until_both_are_done(database: AsyncConnection) -> None:
@@ -55,7 +64,7 @@ async def test_two_runs_take_turns_until_both_are_done(database: AsyncConnection
     def saved(run_id: UUID, number: int, event: Event) -> None:
         told.append((run_id, number, event))
 
-    while await take_a_turn(database, clock, new_agent, saved):
+    while await take_a_turn(database, clock, LEASE, new_agent, saved):
         clock.advance(1)
 
     assert told == [
@@ -78,8 +87,8 @@ async def test_every_run_gets_its_own_agent(database: AsyncConnection) -> None:
         asked.append(name)
         return new_agent(name)
 
-    await take_a_turn(database, clock, find_agent, ignore)
-    await take_a_turn(database, clock, find_agent, ignore)
+    await take_a_turn(database, clock, LEASE, find_agent, ignore)
+    await take_a_turn(database, clock, LEASE, find_agent, ignore)
 
     assert asked == ["support", "refunds"]
 
@@ -92,7 +101,7 @@ async def test_many_workers_share_the_runs(database: AsyncConnection) -> None:
     async def worker(number: int) -> None:
         async with await another(database) as mine:
             await everyone.wait()  # so that they all begin at the same moment
-            while await take_a_turn(mine, PretendClock(), new_agent, ignore):
+            while await take_a_turn(mine, PretendClock(), LEASE, new_agent, ignore):
                 steps[number] += 1
 
     await asyncio.gather(*(worker(number) for number in range(3)))
@@ -102,24 +111,54 @@ async def test_many_workers_share_the_runs(database: AsyncConnection) -> None:
 
 
 async def test_finds_a_run_that_comes_later(database: AsyncConnection) -> None:
+    clock = PretendClock()
     done = asyncio.Event()
 
     def saved(run_id: UUID, number: int, event: Event) -> None:
         if isinstance(event, RunFinished):
             done.set()
 
-    began = time.monotonic()
-    worker = asyncio.create_task(work(database, PretendClock(), new_agent, saved))
-    await asyncio.sleep(0.2)  # it has looked by now, and found nothing
-
-    async with await another(database) as mine:
+    worker = asyncio.create_task(work(database, clock, LEASE, new_agent, saved))
+    async with await another(database) as mine, asyncio.timeout(5):
+        while not clock.sleeping:  # it looks, and finds nothing
+            await asyncio.sleep(0.001)
         run_id = await start(mine, STARTED, NOON)
-        async with asyncio.timeout(5):
-            await done.wait()
-        assert time.monotonic() - began > 0.9  # it looks once a second, not all the time
+
+        clock.advance(0.9)
+        await asyncio.sleep(0.05)
+        assert await history(mine, run_id) == [STARTED]  # it looks once a second, not all the time
+
+        clock.advance(0.1)
+        await done.wait()
         assert await history(mine, run_id) == WHOLE_RUN
 
     worker.cancel()
+
+
+@pytest.mark.parametrize("seconds", [30, 3])
+async def test_a_slow_tool_is_used_only_once(database: AsyncConnection, seconds: int) -> None:
+    clock, lease = PretendClock(), timedelta(seconds=seconds)
+    run_id = await start(database, STARTED, NOON)
+    used: list[int] = []
+
+    async def takes_three_leases(order: int) -> str:
+        used.append(order)
+        async with await another(database) as mine, asyncio.timeout(5):
+            assert await lease_ends_at(mine) == clock.time + lease
+            for _ in range(10):
+                clock.advance(seconds / 3)
+                # Now it's the heartbeat's turn. Wait until it has renewed the lease.
+                while await lease_ends_at(mine) != clock.time + lease or not clock.sleeping:
+                    await asyncio.sleep(0.001)
+                assert await claim(mine, clock.time) is None  # nobody else can take the run
+        return await look_up_order(order)
+
+    agent = Agent("support", new_agent().model, {"look_up_order": takes_three_leases})
+    await finish(database, clock, agent, lease)
+
+    assert used == [1042]
+    assert await history(database, run_id) == WHOLE_RUN
+    assert await lease_ends_at(database) is None
 
 
 @pytest.mark.parametrize("saved", range(1, 9))
@@ -150,10 +189,11 @@ async def test_a_lost_result_is_looked_up_again(database: AsyncConnection) -> No
     agent = Agent("support", new_agent().model, {"look_up_order": crashes_once})
     with pytest.raises(RuntimeError):
         await finish(database, clock, agent)
+    clock.advance(29.9)
     await finish(database, clock, agent)
     assert asked == [1042]  # the run is still borrowed
 
-    clock.advance(30)
+    clock.advance(0.1)
     await finish(database, clock, agent)
 
     assert asked == [1042, 1042]

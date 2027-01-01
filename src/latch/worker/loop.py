@@ -3,6 +3,7 @@
 import asyncio
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
+from datetime import timedelta
 from uuid import UUID
 
 from psycopg import AsyncConnection
@@ -12,7 +13,7 @@ from latch.core.state import apply, fold
 from latch.core.steps import MODEL, Do, Finish, Plan, next_step
 from latch.models.scripted import ScriptedModel
 from latch.store.clock import Clock
-from latch.store.runs import append, claim, history, put_back
+from latch.store.runs import append, claim, history, put_back, renew
 
 LOOK_AGAIN = 1  # seconds, when there was nothing to claim
 
@@ -27,31 +28,51 @@ class Agent:
 async def work(
     connection: AsyncConnection,
     clock: Clock,
+    lease: timedelta,
     find_agent: Callable[[str], Agent],
     saved: Callable[[UUID, int, Event], None],
 ) -> None:
     """Never ends by itself. Calls `saved` for each event, with its run and its number."""
     while True:
-        if not await take_a_turn(connection, clock, find_agent, saved):
-            await asyncio.sleep(LOOK_AGAIN)
+        if not await take_a_turn(connection, clock, lease, find_agent, saved):
+            await clock.sleep(LOOK_AGAIN)
 
 
 async def take_a_turn(
     connection: AsyncConnection,
     clock: Clock,
+    lease: timedelta,
     find_agent: Callable[[str], Agent],
     saved: Callable[[UUID, int, Event], None],
 ) -> bool:
     """Claims a run, does one step and puts it back. False means there was nothing to claim."""
-    claimed = await claim(connection, await clock.now())
+    claimed = await claim(connection, await clock.now(), lease)
     if claimed is None:
         return False
 
-    run_id, agent = claimed
-    if done := await step(connection, find_agent(agent), run_id):
+    run_id, agent_name = claimed
+    agent = find_agent(agent_name)
+    try:
+        async with asyncio.TaskGroup() as tasks:
+            heartbeat = tasks.create_task(keep_lease(connection, clock, lease, run_id))
+            done = await step(connection, agent, run_id)
+            heartbeat.cancel()
+    except ExceptionGroup as group:
+        raise group.exceptions[0] from None  # a TaskGroup wraps every error, so take it out again
+
+    if done:
         saved(run_id, *done)
     await put_back(connection, run_id, await clock.now())
     return True
+
+
+async def keep_lease(
+    connection: AsyncConnection, clock: Clock, lease: timedelta, run_id: UUID
+) -> None:
+    """The heartbeat. It renews the lease long before it ends, until somebody cancels it."""
+    while True:
+        await clock.sleep(lease.total_seconds() / 3)
+        await renew(connection, run_id, await clock.now(), lease)
 
 
 async def step(connection: AsyncConnection, agent: Agent, run_id: UUID) -> tuple[int, Event] | None:
