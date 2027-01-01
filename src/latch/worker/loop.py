@@ -8,9 +8,9 @@ from uuid import UUID
 
 from psycopg import AsyncConnection
 
-from latch.core.events import ActionPlanned, ActionSettled, Event, RunFinished
+from latch.core.events import ActionPlanned, ActionSettled, Event, RunFinished, RunStopped
 from latch.core.state import apply, fold
-from latch.core.steps import MODEL, Do, Finish, Plan, next_step
+from latch.core.steps import MODEL, Do, Finish, Plan, Stop, next_step
 from latch.models.scripted import ScriptedModel
 from latch.store.clock import Clock
 from latch.store.runs import LostLease, append, claim, history, put_back, renew
@@ -96,7 +96,7 @@ async def keep_lease(
 async def step(
     connection: AsyncConnection, agent: Agent, run_id: UUID, ticket: int
 ) -> tuple[int, Event] | None:
-    """Does the next step, saves it and gives it back. None means that the run is done."""
+    """Does the next step, saves it and gives it back. None means there was nothing to do."""
     events = await history(connection, run_id)
     state = fold(events)
 
@@ -108,6 +108,8 @@ async def step(
             event = ActionSettled(action_id=action.action_id, outcome="happened", result=result)
         case Finish(answer):
             event = RunFinished(answer=answer)
+        case Stop(reason):
+            event = RunStopped(reason=reason)
         case None:
             return None
 

@@ -4,7 +4,14 @@ from uuid import UUID, uuid4
 import pytest
 from psycopg import AsyncConnection
 
-from latch.core.events import ActionPlanned, ActionSettled, Event, RunFinished, RunStarted
+from latch.core.events import (
+    ActionPlanned,
+    ActionSettled,
+    Event,
+    RunFinished,
+    RunStarted,
+    RunStopped,
+)
 from latch.core.state import apply, fold
 from latch.store.runs import LostLease, append, claim, history, overview, put_back, renew, start
 from tests.helpers import NOON, after, another
@@ -13,6 +20,7 @@ STARTED = RunStarted(agent="support", task="My mug arrived broken")
 PLANNED = ActionPlanned(action_id="a1", tool="look_up_order", arguments={"order": 1042})
 SETTLED = ActionSettled(action_id="a1", outcome="happened", result="A blue mug")
 FINISHED = RunFinished(answer="A new mug is on its way.")
+STOPPED = RunStopped(reason="It wasn't finished")
 
 
 @pytest.fixture
@@ -213,9 +221,11 @@ async def test_cannot_put_back_a_run_that_another_worker_has(
     assert await claim(database, after(41)) is None
 
 
-async def test_never_claims_a_run_that_is_done_or_asleep(database: AsyncConnection) -> None:
+async def test_never_claims_a_run_that_has_ended_or_is_asleep(database: AsyncConnection) -> None:
     done = await start(database, STARTED, NOON)
     await append(database, done, 0, FINISHED, "done")
+    stopped = await start(database, STARTED, NOON)
+    await append(database, stopped, 0, STOPPED, "stopped")
     asleep = await start(database, STARTED, after(60))
 
     assert await claim(database, after(59.9)) is None
@@ -253,10 +263,13 @@ async def test_the_overview_says_where_each_run_is(database: AsyncConnection) ->
     left_behind = await start(database, STARTED, NOON)
     await claim(database, NOON)  # by a worker that dies
 
-    # A run that's done is still borrowed for a moment, until its worker puts it back.
+    # A run that has ended is still borrowed for a moment, until its worker puts it back.
     done = await start(database, STARTED, NOON)
     await claim(database, after(20))
     await append(database, done, 1, FINISHED, "done")
+    stopped = await start(database, STARTED, NOON)
+    await claim(database, after(20))
+    await append(database, stopped, 1, STOPPED, "stopped")
 
     borrowed = await start(database, STARTED, NOON)
     await claim(database, after(20))
@@ -269,9 +282,11 @@ async def test_the_overview_says_where_each_run_is(database: AsyncConnection) ->
     assert await overview(database, after(45)) == [
         (left_behind, "support", 1, "ready"),
         (done, "support", 2, "done"),
+        (stopped, "support", 2, "stopped"),
         (borrowed, "support", 1, "borrowed"),
         (refund, "refunds", 1, "ready"),
         (asleep, "support", 1, "asleep"),
     ]
     later = await overview(database, after(60))
-    assert [place for *_, place in later] == ["ready", "done", "ready", "ready", "ready"]
+    places = [place for *_, place in later]
+    assert places == ["ready", "done", "stopped", "ready", "ready", "ready"]

@@ -48,8 +48,15 @@ class RunFinished(BaseModel, frozen=True, extra="forbid"):
     answer: Text
 
 
+class RunStopped(BaseModel, frozen=True, extra="forbid"):
+    """Latch gave up on the run. Nobody works on it any more."""
+
+    type: Literal["run_stopped"] = "run_stopped"
+    reason: str
+
+
 # One of these. A new kind of event has to be added here too.
-Event = RunStarted | ActionPlanned | ActionSettled | RunFinished
+Event = RunStarted | ActionPlanned | ActionSettled | RunFinished | RunStopped
 
 # Looks at `type` first, to know which kind of event to make.
 _reader: TypeAdapter[Event] = TypeAdapter(Annotated[Event, Field(discriminator="type")])

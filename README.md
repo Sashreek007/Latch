@@ -19,6 +19,8 @@ uv run latch work          # press Ctrl-C halfway, then type it again
 
 If a run has an error, for example in a tool, the worker prints it and goes on with the other runs. It tries that run again after a minute.
 
+A run that isn't finished after 50 steps is probably going in circles, so Latch stops it. `latch runs` lists it as stopped, and `latch show` says why.
+
 `uv run latch runs` lists all runs and where each one is. `uv run latch show` and a run's id prints everything that happened in it.
 
 ## Working on it

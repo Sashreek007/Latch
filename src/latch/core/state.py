@@ -4,9 +4,16 @@ from collections.abc import Iterable
 from dataclasses import dataclass, replace
 from typing import Literal
 
-from latch.core.events import ActionPlanned, ActionSettled, Event, RunFinished, RunStarted
+from latch.core.events import (
+    ActionPlanned,
+    ActionSettled,
+    Event,
+    RunFinished,
+    RunStarted,
+    RunStopped,
+)
 
-Status = Literal["ready", "done"]
+Status = Literal["ready", "done", "stopped"]
 
 
 @dataclass(frozen=True)
@@ -37,6 +44,8 @@ def apply(state: RunState, event: Event) -> RunState:
             )
         case RunFinished():
             return replace(state, status="done")
+        case RunStopped():
+            return replace(state, status="stopped")
 
 
 def fold(events: Iterable[Event]) -> RunState:

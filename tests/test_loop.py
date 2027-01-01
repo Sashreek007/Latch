@@ -8,12 +8,19 @@ from psycopg import AsyncConnection, OperationalError
 from psycopg.pq import TransactionStatus
 
 from examples.support.tools import look_up_order
-from latch.core.events import ActionPlanned, ActionSettled, Event, RunFinished, RunStarted
+from latch.core.events import (
+    ActionPlanned,
+    ActionSettled,
+    Event,
+    RunFinished,
+    RunStarted,
+    RunStopped,
+)
 from latch.core.state import Status
 from latch.core.steps import MODEL, Answer, UseTool
 from latch.models.scripted import ScriptedModel
 from latch.store import runs
-from latch.store.runs import LEASE, claim, history, start
+from latch.store.runs import LEASE, claim, history, overview, start
 from latch.worker.loop import Agent, step, take_a_turn, work
 from tests.helpers import NOON, PretendClock, after, another
 
@@ -83,6 +90,25 @@ async def test_two_runs_take_turns_until_both_are_done(database: AsyncConnection
     assert await history(database, first) == await history(database, second) == WHOLE_RUN
     cursor = await database.execute("SELECT status FROM runs")
     assert await cursor.fetchall() == [("done",), ("done",)]
+
+
+async def test_a_run_that_goes_in_circles_is_stopped(database: AsyncConnection) -> None:
+    looks_again = replace(new_agent("circles"), model=ScriptedModel([LOOK_UP] * 99))
+    agents = {"circles": looks_again, "support": new_agent()}
+    circles = await start(database, RunStarted(agent="circles", task="Look"), NOON)
+    good = await start(database, STARTED, NOON)
+
+    while await take_a_turn(database, PretendClock(), LEASE, agents.__getitem__, ignore, stop):
+        pass
+
+    events = await history(database, circles)
+    assert sum(isinstance(event, ActionSettled) for event in events) == 50
+    assert events[-1] == RunStopped(reason="It wasn't finished after 50 steps")
+    assert await history(database, good) == WHOLE_RUN
+    assert await overview(database, NOON) == [
+        (circles, "circles", 102, "stopped"),  # started, 50 times planned and settled, stopped
+        (good, "support", 8, "done"),
+    ]
 
 
 async def test_every_run_gets_its_own_agent(database: AsyncConnection) -> None:

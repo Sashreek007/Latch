@@ -14,7 +14,14 @@ import typer
 from psycopg import OperationalError
 from psycopg.errors import UndefinedColumn, UndefinedTable
 
-from latch.core.events import ActionPlanned, ActionSettled, Event, RunFinished, RunStarted
+from latch.core.events import (
+    ActionPlanned,
+    ActionSettled,
+    Event,
+    RunFinished,
+    RunStarted,
+    RunStopped,
+)
 from latch.store.clock import PostgresClock
 from latch.store.database import connect
 from latch.store.migrate import migrate
@@ -187,4 +194,6 @@ def describe(number: int, event: Event) -> str:
             text = f"{outcome}: {result!r}"
         case RunFinished(answer=answer):
             text = f"{answer!r}"
+        case RunStopped(reason=reason):
+            text = reason
     return f"{number:3}  {event.type:14}  {text}"
