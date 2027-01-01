@@ -98,14 +98,17 @@ async def renew(
         raise LostLease(f"Ticket {ticket} for run {run_id} is too old")
 
 
-async def put_back(connection: AsyncConnection, run_id: UUID, ticket: int, now: datetime) -> None:
-    """Gives the run back. It goes to the end of the line, so the others get their turn first.
+async def put_back(
+    connection: AsyncConnection, run_id: UUID, ticket: int, wake_at: datetime
+) -> None:
+    """Gives the run back. Nobody can claim it before `wake_at`.
 
-    Does nothing if another worker has the run.
+    With the time it is now, the run goes to the end of the line, so the others get their turn
+    first. Does nothing if another worker has the run.
     """
     await connection.execute(
         "UPDATE runs SET lease_ends_at = NULL, wake_at = %s WHERE id = %s AND ticket = %s",
-        [now, run_id, ticket],
+        [wake_at, run_id, ticket],
     )
 
 
