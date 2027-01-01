@@ -76,3 +76,19 @@ async def put_back(connection: AsyncConnection, run_id: UUID) -> None:
     await connection.execute(
         "UPDATE runs SET lease_ends_at = NULL, wake_at = now() WHERE id = %s", [run_id]
     )
+
+
+async def overview(connection: AsyncConnection) -> list[tuple[UUID, str, int, str]]:
+    """Each run's id, its agent, how many events it has and where it is. The oldest comes first."""
+    cursor = await connection.execute(
+        "SELECT id, agent, next_seq - 1,"
+        " CASE"
+        "  WHEN status = 'done' THEN 'done'"
+        "  WHEN lease_ends_at > now() THEN 'borrowed'"
+        "  WHEN wake_at > now() THEN 'asleep'"
+        "  ELSE 'ready'"
+        " END"
+        " FROM runs JOIN events ON run_id = id AND seq = 1"
+        " ORDER BY at"
+    )
+    return await cursor.fetchall()

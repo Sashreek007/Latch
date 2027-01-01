@@ -17,7 +17,7 @@ uv run latch work          # press Ctrl-C halfway, then type it again
 
 `latch work` keeps looking for runs until you press Ctrl-C. If you press it in the middle of a step, another worker can take that run after 30 seconds.
 
-`uv run latch show` and the run's id prints everything that happened.
+`uv run latch runs` lists all runs and where each one is. `uv run latch show` and a run's id prints everything that happened in it.
 
 ## Working on it
 

@@ -62,6 +62,20 @@ def test_start_work_and_show() -> None:
     assert latch("show", run_id).output.splitlines() == LINES
 
 
+def test_runs_lists_every_run() -> None:
+    assert latch("runs").output == "0 of 0 done\n"
+
+    first = latch("start", "support", TASK).output.strip()
+    work(7)
+    second = latch("start", "support", TASK).output.strip()
+
+    assert latch("runs").output.splitlines() == [
+        f"{first}  support       done      at event 8",
+        f"{second}  support       ready     at event 1",
+        "1 of 2 done",
+    ]
+
+
 async def test_carries_on_after_ctrl_c(
     database: AsyncConnection, monkeypatch: pytest.MonkeyPatch
 ) -> None:

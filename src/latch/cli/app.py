@@ -16,7 +16,7 @@ from psycopg.errors import UndefinedColumn, UndefinedTable
 from latch.core.events import ActionPlanned, ActionSettled, Event, RunFinished, RunStarted
 from latch.store.database import connect
 from latch.store.migrate import migrate
-from latch.store.runs import history, start
+from latch.store.runs import history, overview, start
 from latch.worker.loop import Agent, work
 
 app = typer.Typer(no_args_is_help=True, add_completion=False)
@@ -82,6 +82,21 @@ def start_a_worker() -> None:
     except KeyboardInterrupt:
         typer.echo("\nStopped. Type `latch work` to carry on.")
         raise typer.Exit(130) from None
+
+
+@app.command("runs")
+def list_runs() -> None:
+    """List all runs and where each one is."""
+
+    async def command() -> None:
+        async with await connect() as connection:
+            runs = await overview(connection)
+        for run_id, agent, events, place in runs:
+            typer.echo(f"{run_id}  {agent:12}  {place:8}  at event {events}")
+        done = sum(place == "done" for *_, place in runs)
+        typer.echo(f"{done} of {len(runs)} done")
+
+    run(command())
 
 
 @app.command("show")

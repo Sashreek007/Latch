@@ -8,7 +8,7 @@ from psycopg import AsyncConnection
 
 from latch.core.events import ActionPlanned, ActionSettled, Event, RunFinished, RunStarted
 from latch.core.state import apply, fold
-from latch.store.runs import append, claim, history, put_back, start
+from latch.store.runs import append, claim, history, overview, put_back, start
 from tests.helpers import another
 
 STARTED = RunStarted(agent="support", task="My mug arrived broken")
@@ -211,3 +211,29 @@ async def test_nobody_waits_for_a_slow_worker(database: AsyncConnection, run_id:
 
         async with asyncio.timeout(2):
             assert await claim(database) == (other, "support")
+
+
+async def test_the_overview_says_where_each_run_is(database: AsyncConnection) -> None:
+    done, borrowed, asleep, left_behind, ready = [await start(database, STARTED) for _ in range(5)]
+    refund = await start(database, RunStarted(agent="refunds", task="I paid twice"))
+
+    async def change(run_id: UUID, what: LiteralString) -> None:
+        await database.execute(f"UPDATE runs SET {what} WHERE id = %s", [run_id])
+
+    # A run that's done is still borrowed for a moment, until its worker puts it back.
+    await change(done, "lease_ends_at = now() + interval '1 minute'")
+    await append(database, done, FINISHED, "done")
+    await change(borrowed, "lease_ends_at = now() + interval '1 minute'")
+    await change(asleep, "wake_at = now() + interval '1 minute'")
+    await change(left_behind, "lease_ends_at = now() - interval '1 second'")
+    # Postgres may return rows in any order. This makes the oldest event the last one.
+    await database.execute("UPDATE events SET at = at WHERE run_id = %s", [done])
+
+    assert await overview(database) == [
+        (done, "support", 2, "done"),
+        (borrowed, "support", 1, "borrowed"),
+        (asleep, "support", 1, "asleep"),
+        (left_behind, "support", 1, "ready"),
+        (ready, "support", 1, "ready"),
+        (refund, "refunds", 1, "ready"),
+    ]
