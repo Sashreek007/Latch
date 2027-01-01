@@ -17,7 +17,7 @@ uv run latch work          # press Ctrl-C halfway, then type it again
 
 `latch work` keeps looking for runs until you press Ctrl-C. Then it gives its run back, and another worker can carry on right away. If a worker crashes, that takes up to 30 seconds.
 
-If a run has an error, for example in a tool, the worker prints it and goes on with the other runs. It tries that run again after a minute.
+If a run has an error, for example in a tool, the worker prints it and goes on with the other runs. It tries that run again after a minute. If Postgres goes away, the worker tries to connect again every second, and carries on when it's back.
 
 A run that isn't finished after 50 steps is probably going in circles, so Latch stops it. `latch runs` lists it as stopped, and `latch show` says why.
 

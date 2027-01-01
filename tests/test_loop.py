@@ -349,6 +349,27 @@ async def test_ctrl_c_gives_the_run_back(database: AsyncConnection) -> None:
     assert await claim(database, NOON) is not None
 
 
+async def test_ctrl_c_works_when_postgres_has_just_gone(database: AsyncConnection) -> None:
+    await start(database, STARTED, NOON)
+    waiting = asyncio.Event()
+
+    async def takes_forever(order: int) -> str:
+        waiting.set()
+        await asyncio.sleep(60)
+        return "This is too late"
+
+    agent = Agent("support", new_agent().model, {"look_up_order": takes_forever})
+    async with asyncio.timeout(5), await another(database) as mine:
+        worker = asyncio.create_task(
+            work(mine, PretendClock(), LEASE, lambda name: agent, ignore, stop)
+        )
+        await waiting.wait()
+        mine.pgconn.finish()  # the worker doesn't know it yet
+        worker.cancel()
+        with pytest.raises(asyncio.CancelledError):  # not an OperationalError
+            await worker
+
+
 @pytest.mark.parametrize("moment", ["before", "after"])
 @pytest.mark.parametrize(
     ("slow", "agents", "events"),

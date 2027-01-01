@@ -79,6 +79,17 @@ async def test_shows_why_a_run_was_stopped(database: AsyncConnection) -> None:
     assert shown.splitlines()[1:] == ["  2  run_stopped     It wasn't finished after 50 steps"]
 
 
+@pytest.mark.parametrize("command", ["work", "runs"])
+def test_says_when_postgres_is_not_there(monkeypatch: pytest.MonkeyPatch, command: str) -> None:
+    monkeypatch.setenv("LATCH_DATABASE_URL", "postgresql://127.0.0.1:1/latch")
+
+    result = latch(command)
+
+    assert result.exit_code == 1
+    assert result.stderr.startswith("Can't use Postgres. Is it running?\n")
+    assert result.stdout == ""
+
+
 @pytest.mark.parametrize(("setting", "seconds"), [("", 30), ("0.5", 0.5), ("90", 90)])
 def test_a_setting_says_how_long_a_lease_is(
     monkeypatch: pytest.MonkeyPatch, setting: str, seconds: float

@@ -3,11 +3,11 @@
 import os
 import signal
 
-from examples.support import agent
 from latch.core.events import Event, to_json
 from latch.store import runs
+from tests import slow
 
-support = agent.support
+support = slow.support
 
 
 def freeze(event: Event) -> str:

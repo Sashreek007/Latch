@@ -23,7 +23,7 @@ from latch.core.events import (
     RunStopped,
 )
 from latch.store.clock import PostgresClock
-from latch.store.database import connect
+from latch.store.database import connect, connect_again
 from latch.store.migrate import migrate
 from latch.store.runs import LEASE, history, overview, start
 from latch.worker.loop import Agent, work
@@ -93,9 +93,18 @@ def start_a_worker() -> None:
     load_agents()  # stops here if they can't be loaded, because then no run would work
 
     async def command() -> None:
-        async with await connect(lease) as connection:
-            typer.echo(f"Worker {os.getpid()}. It looks for runs until you press Ctrl-C.")
-            await work(connection, PostgresClock(connection), lease, find_agent, saved, failed)
+        connection = await connect(lease)  # stops here if it's wrong from the start
+        typer.echo(f"Worker {os.getpid()}. It looks for runs until you press Ctrl-C.")
+        while True:
+            try:
+                async with connection:
+                    clock = PostgresClock(connection)
+                    return await work(connection, clock, lease, find_agent, saved, failed)
+            except OperationalError as error:
+                reason = str(error).partition("\n")[0]
+                typer.echo(f"Lost Postgres, trying again every second. {reason}", err=True)
+                connection = await connect_again(lease)
+                typer.echo("Connected again.", err=True)
 
     try:
         run(command())

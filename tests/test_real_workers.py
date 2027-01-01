@@ -13,6 +13,7 @@ from uuid import UUID
 import pytest
 from psycopg import AsyncConnection
 from psycopg.conninfo import make_conninfo
+from psycopg.sql import SQL, Identifier
 
 from latch.cli.app import describe
 from latch.core.events import RunStarted
@@ -83,6 +84,21 @@ async def wait_until_left(database: AsyncConnection, how_many: int) -> None:
     async with asyncio.timeout(20):
         while len(await not_done(database)) > how_many:
             await asyncio.sleep(0.05)
+
+
+async def let_workers_in(database: AsyncConnection, allowed: bool) -> None:
+    """False cuts off everyone but this test, and nobody can connect again. For them it's gone."""
+    name = database.info.dbname
+    change = SQL("ALTER DATABASE {} ALLOW_CONNECTIONS {}").format(Identifier(name), allowed)
+    # Nobody can lock the database that they're in, so this comes from outside.
+    async with await AsyncConnection.connect(LOCAL, autocommit=True) as server:
+        await server.execute(change)
+        if not allowed:
+            await server.execute(
+                "SELECT pg_terminate_backend(pid) FROM pg_stat_activity"
+                " WHERE datname = %s AND pid <> %s",
+                [name, database.info.backend_pid],
+            )
 
 
 async def check(database: AsyncConnection, run_ids: list[UUID]) -> None:
@@ -157,10 +173,52 @@ async def test_a_worker_frozen_in_the_middle_of_a_save_blocks_nobody(
 ) -> None:
     run_ids = await start_runs(database, 2)
     sleeper = await start_worker("tests.halfway")
-    await start_worker("tests.slow")
+    helper = await start_worker("tests.slow")
 
     await wait_until_left(database, 0)
+    assert len(sleeper.lines()) == 1  # it never finished that save
+    helper.process.kill()
 
+    # Postgres has hung up on it. So it connects again, and now it's the only worker.
     sleeper.process.send_signal(signal.SIGCONT)
-    assert sleeper.process.wait(10) == 1  # Postgres has hung up on it, so it stops
+    run_ids += await start_runs(database, 1)
+    await wait_until_left(database, 0)
     await check(database, run_ids)
+
+
+async def test_workers_carry_on_when_postgres_is_back(
+    database: AsyncConnection, start_worker: StartWorker
+) -> None:
+    workers = await asyncio.gather(start_worker("tests.slow"), start_worker("tests.slow"))
+    run_ids = await start_runs(database, 20)
+    async with asyncio.timeout(20):
+        while sum(events for _, _, events, _ in await not_done(database)) < 80:  # half of them
+            await asyncio.sleep(0.01)
+
+    await let_workers_in(database, False)
+    await asyncio.sleep(2.5)  # long enough to try again twice
+    assert len(await not_done(database)) == 20
+    await let_workers_in(database, True)
+
+    await wait_until_left(database, 0)
+    await check(database, run_ids)
+    for worker in workers:
+        lines = worker.lines()
+        assert sum(line.startswith("Lost Postgres") for line in lines) == 1
+        assert lines.count("Connected again.") == 1
+        assert lines[-1] != "Connected again."  # it helped after that
+
+
+async def test_ctrl_c_works_while_postgres_is_gone(
+    database: AsyncConnection, start_worker: StartWorker
+) -> None:
+    worker = await start_worker("tests.slow")
+    await let_workers_in(database, False)
+    async with asyncio.timeout(10):
+        while len(worker.lines()) == 1:
+            await asyncio.sleep(0.01)
+    assert worker.lines()[1].startswith("Lost Postgres")
+
+    worker.process.send_signal(signal.SIGINT)
+    assert worker.process.wait(10) == 130
+    assert worker.lines()[-1] == "Stopped. Type `latch work` to carry on."

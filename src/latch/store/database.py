@@ -1,9 +1,10 @@
 """Where Postgres is, and how to connect to it."""
 
+import asyncio
 import os
 from datetime import timedelta
 
-from psycopg import AsyncConnection
+from psycopg import AsyncConnection, OperationalError
 
 from latch.store.runs import LEASE
 
@@ -21,3 +22,13 @@ async def connect(lease: timedelta = LEASE) -> AsyncConnection:
     silence = f"{lease.total_seconds() * 1000:.0f}"  # milliseconds
     options = f"-c idle_in_transaction_session_timeout={silence}"
     return await AsyncConnection.connect(address, autocommit=True, options=options)
+
+
+async def connect_again(lease: timedelta) -> AsyncConnection:
+    """Tries once a second, until Postgres is back."""
+    while True:
+        await asyncio.sleep(1)
+        try:
+            return await connect(lease)
+        except OperationalError:
+            pass
