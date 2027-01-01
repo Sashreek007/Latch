@@ -150,7 +150,12 @@ async def test_carries_on_after_ctrl_c(
     assert await overview(database, await clock.now()) == [(run_id, "support", 3, "ready")]
 
     monkeypatch.setenv("LATCH_AGENTS", "tests.quick")
-    assert work(8) == [f"{str(run_id)[:8]}  {line}" for line in LINES[3:]]
+    lines = [
+        "  4  action_unsure   It was sent, but no result was saved",
+        "  5  action_sent",  # asking the model again does no harm
+        *[f"{number:3}{line[3:]}" for number, line in enumerate(LINES[3:], 6)],
+    ]
+    assert work(10) == [f"{str(run_id)[:8]}  {line}" for line in lines]
 
 
 def test_stops_when_nobody_reads_what_it_prints() -> None:
@@ -196,7 +201,7 @@ async def test_one_bad_run_does_not_stop_the_worker(
     assert work(10) == [f"{str(good)[:8]}  {line}" for line in LINES[1:]]
 
     assert capfd.readouterr().err == (
-        f"{str(bad)[:8]}  Trying again in a minute."
+        f"{str(bad)[:8]}  Looking at it again in a minute."
         " LookupError: There is no agent 'gone', only: support\n"
     )
     assert sorted(await overview(database, await clock.now())) == sorted(

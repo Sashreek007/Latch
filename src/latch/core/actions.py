@@ -20,6 +20,10 @@ class Refused(Exception):
     """A tool raises this if the service clearly said no. The model reads the message."""
 
 
+class StillUnsure(Exception):
+    """The action may have happened, and doing it a second time could do harm."""
+
+
 class WrongMove(Exception):
     """The action isn't in a place from where it can go there."""
 

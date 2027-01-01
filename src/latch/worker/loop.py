@@ -10,7 +10,7 @@ from uuid import UUID
 
 from psycopg import AsyncConnection, OperationalError
 
-from latch.core.actions import DidNotHappen, Refused
+from latch.core.actions import DidNotHappen, Refused, StillUnsure
 from latch.core.events import (
     ActionPlanned,
     ActionSent,
@@ -21,11 +21,11 @@ from latch.core.events import (
     RunStopped,
 )
 from latch.core.state import Status, apply, fold
-from latch.core.steps import MODEL, Do, Finish, Plan, Stop, next_step
+from latch.core.steps import MODEL, Do, Doubt, Finish, Plan, Stop, next_step
 from latch.models.scripted import ScriptedModel
 from latch.store.clock import Clock
 from latch.store.runs import LostLease, append, claim, history, put_back, renew
-from latch.tools.tool import Tool, WrongRequest, find
+from latch.tools.tool import Kind, Tool, WrongRequest, find
 
 LOOK_AGAIN = 1  # seconds, when there was nothing to claim
 TRY_AGAIN = timedelta(minutes=1)  # when a run had an error
@@ -127,17 +127,22 @@ async def step(
     match next_step(state):
         case Plan(tool, arguments):
             event = ActionPlanned(action_id=f"a{state.steps + 1}", tool=tool, arguments=arguments)
-        case Do(ActionPlanned(action_id=action_id) as action, status):
+        case Doubt(action_id):
+            reason = "It was sent, but no result was saved"
+            event = ActionUnsure(action_id=action_id, reason=reason)
+        case Do(ActionPlanned(action_id=action_id, tool=name) as action, unsure):
             try:
-                send = prepare(agent, action, events)
+                kind, send = prepare(agent, action, events)
             except WrongRequest as problem:
-                if status != "planned":  # somebody changed the tool after it was sent
+                if unsure:  # somebody changed the tool after it was sent
                     raise
                 outcome, result = "refused", str(problem)
             else:
-                if status != "sent":  # write it down first, so that a crash leaves a trace
-                    sending = ActionSent(action_id=action_id)
-                    await save(connection, run_id, ticket, sending, state.status, saved)
+                if unsure and kind != "read":
+                    raise StillUnsure(f"Nobody knows if {name} happened, so it isn't sent again")
+                # Write it down first, so that a crash leaves a trace.
+                sending = ActionSent(action_id=action_id)
+                await save(connection, run_id, ticket, sending, state.status, saved)
                 try:
                     outcome, result = "happened", str(await send())
                 except DidNotHappen as no:
@@ -145,8 +150,8 @@ async def step(
                 except Refused as no:
                     outcome, result = "refused", str(no)
                 except Exception as error:  # a timeout, for example, so it may have happened
-                    unsure = ActionUnsure(action_id=action_id, reason=repr(error))
-                    await save(connection, run_id, ticket, unsure, state.status, saved)
+                    doubt = ActionUnsure(action_id=action_id, reason=repr(error))
+                    await save(connection, run_id, ticket, doubt, state.status, saved)
                     raise
             # After a clear no, the model decides what to do next.
             event = ActionSettled(action_id=action_id, outcome=outcome, result=result)
@@ -179,15 +184,15 @@ async def save(
 
 def prepare(
     agent: Agent, action: ActionPlanned, events: Sequence[Event]
-) -> Callable[[], Awaitable[str]]:
-    """Checks the action, and returns what has to be called to do it. Nothing is sent yet.
+) -> tuple[Kind, Callable[[], Awaitable[str]]]:
+    """Checks the action. Returns its kind, and what has to be called to do it.
 
     Raises a WrongRequest if the agent has no such tool, or the arguments don't fit.
     """
-    if action.tool == MODEL:
-        return partial(ask, agent.model, events)
+    if action.tool == MODEL:  # asking it twice costs a bit, but does no harm
+        return "read", partial(ask, agent.model, events)
     tool = find(agent.tools, action.tool)
-    return partial(tool, **tool.check(action.arguments))
+    return tool.kind, partial(tool, **tool.check(action.arguments))
 
 
 async def ask(model: ScriptedModel, events: Sequence[Event]) -> str:

@@ -26,7 +26,7 @@ from latch.core.steps import MODEL, Answer, UseTool
 from latch.models.scripted import ScriptedModel
 from latch.store import runs
 from latch.store.runs import LEASE, claim, history, overview, start
-from latch.tools.tool import WrongRequest, tool
+from latch.tools.tool import Kind, WrongRequest, tool
 from latch.worker.loop import Agent, take_a_turn, work
 from tests.helpers import NOON, PretendClock, after, another
 
@@ -67,6 +67,15 @@ async def start_at(database: AsyncConnection, events: int) -> UUID:
         status = "done" if isinstance(event, RunFinished) else "ready"
         await runs.append(database, run_id, 0, event, status)
     return run_id
+
+
+def crashed_after(events: int) -> list[Event]:
+    """The whole run, if its worker died when it had this many events."""
+    last = WHOLE_RUN[events - 1]
+    if not isinstance(last, ActionSent):
+        return WHOLE_RUN
+    lost = ActionUnsure(action_id=last.action_id, reason="It was sent, but no result was saved")
+    return [*WHOLE_RUN[:events], lost, *WHOLE_RUN[events - 1 :]]  # so it's sent a second time
 
 
 def ignore(run_id: UUID, number: int, event: Event) -> None:
@@ -190,16 +199,14 @@ async def test_a_sent_action_is_never_called_refused(database: AsyncConnection) 
     def failed(run_id: UUID, error: Exception) -> None:
         failures.append((run_id, type(error).__name__))
 
-    for _ in range(3):
-        assert await take_a_turn(
-            database, PretendClock(), LEASE, lambda name: renamed, ignore, failed
-        )
+    while await take_a_turn(database, PretendClock(), LEASE, lambda name: renamed, ignore, failed):
+        pass
 
-    refused = (await history(database, only_planned))[-1]
+    refused = (await history(database, only_planned))[5]
     assert isinstance(refused, ActionSettled)
     assert refused.outcome == "refused"
     # "Refused" would mean that nothing happened, and that isn't certain any more.
-    assert await history(database, sent) == WHOLE_RUN[:6]
+    assert await history(database, sent) == crashed_after(6)[:7]
     assert await history(database, unsure) == [*WHOLE_RUN[:6], no_reply]
     assert sorted(failures) == sorted([(sent, "WrongRequest"), (unsure, "WrongRequest")])
 
@@ -321,6 +328,44 @@ async def test_any_other_error_makes_it_unsure(
     assert failures == [error] * 2
     tries = [sent, unsure, sent, unsure]
     assert await history(database, run_id) == [*WHOLE_RUN[:planned], *tries, *WHOLE_RUN[planned:]]
+
+
+@pytest.mark.parametrize("kind", ["blind", "lookup", "read", "keyed", "local"])
+async def test_only_a_read_tool_is_used_again(database: AsyncConnection, kind: Kind) -> None:
+    timed_out, crashed, new = [await start_at(database, events=saved) for saved in (6, 6, 5)]
+    no_reply = ActionUnsure(action_id="a2", reason="TimeoutError()")
+    await runs.append(database, timed_out, 0, no_reply, "ready")
+    used: list[int] = []
+    failures: list[tuple[UUID, str]] = []
+
+    async def counts(order: int) -> str:
+        used.append(order)
+        return await look_up_order(order)
+
+    def failed(run_id: UUID, error: Exception) -> None:
+        failures.append((run_id, f"{type(error).__name__}: {error}"))
+
+    clock = PretendClock()
+    agent = replace(new_agent(), tools=[replace(look_up_order, function=counts, kind=kind)])
+    for _ in range(3):
+        while await take_a_turn(database, clock, LEASE, lambda name: agent, ignore, failed):
+            pass
+        clock.advance(60)
+
+    assert await history(database, new) == WHOLE_RUN  # the first time, every kind is used
+    after_timeout = await history(database, timed_out)
+    after_crash = await history(database, crashed)
+    if kind == "read":
+        assert used == [1042] * 3  # once for each run
+        assert failures == []
+        assert after_timeout == [*WHOLE_RUN[:6], no_reply, *WHOLE_RUN[5:]]
+        assert after_crash == crashed_after(6)
+    else:
+        assert used == [1042]  # only for the new run
+        stuck = "StillUnsure: Nobody knows if look_up_order happened, so it isn't sent again"
+        assert sorted(failures) == sorted([(timed_out, stuck), (crashed, stuck)] * 3)
+        assert after_timeout == [*WHOLE_RUN[:6], no_reply]
+        assert after_crash == crashed_after(6)[:7]
 
 
 async def test_a_tool_that_returns_nothing_still_happened(database: AsyncConnection) -> None:
@@ -470,13 +515,19 @@ async def test_stops_when_another_worker_has_the_run(database: AsyncConnection) 
     assert await lease_ends_at(database) == after(70)  # and left the other one's lease alone
 
 
-@pytest.mark.parametrize("saved", range(1, 11))
+@pytest.mark.parametrize(
+    ("saved", "saves"),
+    # It freezes before it can save anything, or after it saved "sent" and used the tool.
+    [*[(saved, 0) for saved in range(1, 11)], (2, 1), (5, 1), (8, 1)],
+)
 async def test_a_worker_that_wakes_up_too_late_saves_nothing(
-    database: AsyncConnection, monkeypatch: pytest.MonkeyPatch, saved: int
+    database: AsyncConnection, monkeypatch: pytest.MonkeyPatch, saved: int, saves: int
 ) -> None:
     run_id = await start_at(database, events=saved)
-    freezes_before_sending = isinstance(WHOLE_RUN[saved], ActionSent)
-    now_saved = WHOLE_RUN[: saved + 2] if freezes_before_sending else WHOLE_RUN[: saved + 1]
+    frozen_at = saved + saves
+    whole_run = crashed_after(frozen_at)
+    one_turn = 2 if isinstance(WHOLE_RUN[frozen_at], ActionSent) else 1  # events
+    now_saved = whole_run[: frozen_at + one_turn]
     sent: list[str] = []
 
     class Model(ScriptedModel):
@@ -498,8 +549,9 @@ async def test_a_worker_that_wakes_up_too_late_saves_nothing(
     async def freeze_then_save(
         connection: AsyncConnection, run_id: UUID, ticket: int, event: Event, status: Status
     ) -> int:
-        frozen.set()
-        await wake_up.wait()
+        if len(told) == saves:
+            frozen.set()
+            await wake_up.wait()
         return await runs.append(connection, run_id, ticket, event, status)
 
     async with await another(database) as mine, asyncio.timeout(5):
@@ -511,19 +563,18 @@ async def test_a_worker_that_wakes_up_too_late_saves_nothing(
             )
             await frozen.wait()
 
-        # The lease ends, and another worker does the same step.
+        # The lease ends, and another worker has the run.
         assert await take_a_turn(database, PretendClock(after(30)), LEASE, new_agent, ignore, stop)
         assert await history(database, run_id) == now_saved
 
         wake_up.set()
         assert await late_worker  # it was refused, and it can go on with another run
 
-    assert told == []
-    if freezes_before_sending:
-        assert sent == []  # it couldn't save that it's sending, so it didn't send anything
+    assert told == list(range(saved + 1, frozen_at + 1))
+    assert len(sent) == saves  # if it can't save "sent", it doesn't send anything
     assert await history(database, run_id) == now_saved
     await finish(database, PretendClock(after(30)), new_agent())
-    assert await history(database, run_id) == WHOLE_RUN
+    assert await history(database, run_id) == whole_run
 
 
 @pytest.mark.parametrize("problem", [LookupError, IndexError, ValueError])
@@ -726,7 +777,7 @@ async def test_a_new_worker_carries_on_after_any_event(
 
     await finish(database, PretendClock(), new_agent())
 
-    assert await history(database, run_id) == WHOLE_RUN
+    assert await history(database, run_id) == crashed_after(saved)
 
 
 async def test_a_lost_result_is_looked_up_again(database: AsyncConnection) -> None:
@@ -751,7 +802,7 @@ async def test_a_lost_result_is_looked_up_again(database: AsyncConnection) -> No
     await finish(database, clock, agent)
 
     assert asked == [1042, 1042]
-    assert await history(database, run_id) == WHOLE_RUN
+    assert await history(database, run_id) == crashed_after(6)
 
 
 async def test_it_is_saved_as_sent_before_the_tool_is_used(database: AsyncConnection) -> None:

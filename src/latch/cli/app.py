@@ -95,7 +95,7 @@ def start_a_worker() -> None:
 
     def failed(run_id: UUID, error: Exception) -> None:
         problem = f"{type(error).__name__}: {error}"
-        typer.echo(f"{str(run_id)[:8]}  Trying again in a minute. {problem}", err=True)
+        typer.echo(f"{str(run_id)[:8]}  Looking at it again in a minute. {problem}", err=True)
 
     lease = read_lease()
     load_agents()  # stops here if they can't be loaded, because then no run would work
