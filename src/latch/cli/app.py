@@ -11,12 +11,12 @@ from uuid import UUID
 
 import typer
 from psycopg import OperationalError
-from psycopg.errors import UndefinedTable
+from psycopg.errors import UndefinedColumn, UndefinedTable
 
 from latch.core.events import ActionPlanned, ActionSettled, Event, RunFinished, RunStarted
 from latch.store.database import connect
 from latch.store.migrate import migrate
-from latch.store.runs import history, oldest_unfinished, start
+from latch.store.runs import history, overview, start
 from latch.worker.loop import Agent, work
 
 app = typer.Typer(no_args_is_help=True, add_completion=False)
@@ -66,24 +66,37 @@ def start_a_run(agent: str, task: str) -> None:
 
 
 @app.command("work")
-def work_on_a_run() -> None:
-    """Take the oldest unfinished run and work until it's done."""
+def start_a_worker() -> None:
+    """Start a worker. It does one step of a run, then one of the next, until Ctrl-C."""
+
+    def saved(run_id: UUID, number: int, event: Event) -> None:
+        typer.echo(f"{str(run_id)[:8]}  {describe(number, event)}")
 
     async def command() -> None:
         async with await connect() as connection:
-            found = await oldest_unfinished(connection)
-            if found is None:
-                typer.echo("Nothing to do. Every run is done.")
-                return
-            run_id, agent = found
-            typer.echo(f"Run {run_id}")
-            await work(connection, find_agent(agent), run_id, print_event)
+            typer.echo(f"Worker {os.getpid()}. It looks for runs until you press Ctrl-C.")
+            await work(connection, find_agent, saved)
 
     try:
         run(command())
     except KeyboardInterrupt:
         typer.echo("\nStopped. Type `latch work` to carry on.")
         raise typer.Exit(130) from None
+
+
+@app.command("runs")
+def list_runs() -> None:
+    """List all runs and where each one is."""
+
+    async def command() -> None:
+        async with await connect() as connection:
+            runs = await overview(connection)
+        for run_id, agent, events, place in runs:
+            typer.echo(f"{run_id}  {agent:12}  {place:8}  at event {events}")
+        done = sum(place == "done" for *_, place in runs)
+        typer.echo(f"{done} of {len(runs)} done")
+
+    run(command())
 
 
 @app.command("show")
@@ -97,7 +110,7 @@ def show_a_run(run_id: UUID) -> None:
             except LookupError as error:
                 fail(str(error))
         for number, event in enumerate(events, 1):
-            print_event(number, event)
+            typer.echo(describe(number, event))
 
     run(command())
 
@@ -108,8 +121,8 @@ def run(command: Coroutine[Any, Any, None]) -> None:
         asyncio.run(command)
     except OperationalError as error:
         fail(f"Can't use Postgres. Is it running?\n{error}")
-    except UndefinedTable:
-        fail("Latch's tables aren't there yet. Type `latch migrate` first.")
+    except (UndefinedTable, UndefinedColumn):
+        fail("Latch's tables are missing or too old. Type `latch migrate` first.")
 
 
 def fail(message: str) -> NoReturn:
@@ -120,7 +133,8 @@ def fail(message: str) -> NoReturn:
 def find_agent(name: str) -> Agent:
     """Looks in the Python module that LATCH_AGENTS names. Without it, that's the example."""
     module = os.environ.get("LATCH_AGENTS") or "examples.support.agent"
-    sys.path.insert(0, os.getcwd())  # so that Python also looks in the folder you're in
+    if os.getcwd() not in sys.path:  # so that Python also looks in the folder you're in
+        sys.path.insert(0, os.getcwd())
     try:
         found = vars(importlib.import_module(module)).values()
     except ModuleNotFoundError as error:
@@ -132,7 +146,7 @@ def find_agent(name: str) -> Agent:
     return agents[name]
 
 
-def print_event(number: int, event: Event) -> None:
+def describe(number: int, event: Event) -> str:
     """One line. `!r` keeps it that way, even if a text has more lines in it."""
     match event:
         case RunStarted(task=task):
@@ -143,4 +157,4 @@ def print_event(number: int, event: Event) -> None:
             text = f"{outcome}: {result!r}"
         case RunFinished(answer=answer):
             text = f"{answer!r}"
-    typer.echo(f"{number:3}  {event.type:14}  {text}")
+    return f"{number:3}  {event.type:14}  {text}"

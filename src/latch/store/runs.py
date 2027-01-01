@@ -51,10 +51,44 @@ async def history(connection: AsyncConnection, run_id: UUID) -> list[Event]:
     return [from_json(text) for (text,) in rows]
 
 
-async def oldest_unfinished(connection: AsyncConnection) -> tuple[UUID, str] | None:
-    """The id and the agent of the run that has waited longest."""
+async def claim(connection: AsyncConnection) -> tuple[UUID, str] | None:
+    """Borrows the run that has waited longest. Returns its id and agent, or None if none is ready.
+
+    Two workers that ask at the same moment never get the same run.
+    """
     cursor = await connection.execute(
-        "SELECT id, agent FROM runs JOIN events ON run_id = id AND seq = 1"
-        " WHERE status <> 'done' ORDER BY at LIMIT 1"
+        "UPDATE runs SET lease_ends_at = now() + interval '30 seconds'"
+        " WHERE id = ("
+        "  SELECT id FROM runs"
+        "  WHERE status = 'ready'"  # there's something to do
+        "  AND wake_at <= now()"  # it isn't asleep
+        "  AND (lease_ends_at IS NULL OR lease_ends_at <= now())"  # nobody has it
+        "  ORDER BY wake_at LIMIT 1"
+        "  FOR UPDATE SKIP LOCKED"  # don't wait for a run that someone is taking right now
+        " )"
+        " RETURNING id, agent"
     )
     return await cursor.fetchone()
+
+
+async def put_back(connection: AsyncConnection, run_id: UUID) -> None:
+    """Gives the run back. It goes to the end of the line, so the others get their turn first."""
+    await connection.execute(
+        "UPDATE runs SET lease_ends_at = NULL, wake_at = now() WHERE id = %s", [run_id]
+    )
+
+
+async def overview(connection: AsyncConnection) -> list[tuple[UUID, str, int, str]]:
+    """Each run's id, its agent, how many events it has and where it is. The oldest comes first."""
+    cursor = await connection.execute(
+        "SELECT id, agent, next_seq - 1,"
+        " CASE"
+        "  WHEN status = 'done' THEN 'done'"
+        "  WHEN lease_ends_at > now() THEN 'borrowed'"
+        "  WHEN wake_at > now() THEN 'asleep'"
+        "  ELSE 'ready'"
+        " END"
+        " FROM runs JOIN events ON run_id = id AND seq = 1"
+        " ORDER BY at"
+    )
+    return await cursor.fetchall()
