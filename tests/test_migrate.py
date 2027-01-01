@@ -46,7 +46,7 @@ def test_the_command(connection: AsyncConnection, monkeypatch: pytest.MonkeyPatc
     first = CliRunner().invoke(app, ["migrate"])
     second = CliRunner().invoke(app, ["migrate"])
 
-    assert first.output == "Ran 001_runs_and_events.sql\n"
+    assert first.output == "Ran 001_runs_and_events.sql\nRan 002_leases.sql\n"
     assert second.output == "Nothing to do. The tables are up to date.\n"
 
 

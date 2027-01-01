@@ -1,4 +1,5 @@
 import asyncio
+from typing import LiteralString
 from uuid import UUID, uuid4
 
 import pytest
@@ -7,7 +8,7 @@ from psycopg import AsyncConnection
 from latch.core.events import ActionPlanned, ActionSettled, Event, RunFinished, RunStarted
 from latch.core.state import apply, fold
 from latch.store.database import LOCAL
-from latch.store.runs import append, history, oldest_unfinished, start
+from latch.store.runs import append, find_ready, history, start
 
 STARTED = RunStarted(agent="support", task="My mug arrived broken")
 PLANNED = ActionPlanned(action_id="a1", tool="look_up_order", arguments={"order": 1042})
@@ -140,14 +141,28 @@ async def test_a_new_worker_knows_what_the_old_one_knew(
         assert (await saved(database))[0][0] == known.status
 
 
-async def test_finds_the_oldest_unfinished_run(database: AsyncConnection) -> None:
-    first, second = await start(database, STARTED), await start(database, STARTED)
+async def test_finds_the_run_that_has_waited_longest(database: AsyncConnection) -> None:
+    first = await start(database, STARTED)
+    second = await start(database, RunStarted(agent="refunds", task="I paid twice"))
     # Postgres may return rows in any order. This makes it start with the second run.
     await database.execute("UPDATE runs SET agent = agent WHERE id = %s", [first])
-    await database.execute("UPDATE events SET at = at WHERE run_id = %s", [first])
 
-    assert await oldest_unfinished(database) == (first, "support")
-    await append(database, first, FINISHED, "done")
-    assert await oldest_unfinished(database) == (second, "support")
-    await append(database, second, FINISHED, "done")
-    assert await oldest_unfinished(database) is None
+    assert await find_ready(database) == (first, "support")
+    await database.execute("UPDATE runs SET wake_at = now() WHERE id = %s", [first])
+    assert await find_ready(database) == (second, "refunds")
+
+
+async def test_finds_only_a_run_that_is_ready(database: AsyncConnection) -> None:
+    async def add(change: LiteralString) -> UUID:
+        run_id = await start(database, STARTED)
+        await database.execute(f"UPDATE runs SET {change} WHERE id = %s", [run_id])
+        return run_id
+
+    await add("status = 'done'")
+    await add("wake_at = now() + interval '1 minute'")
+    await add("lease_ends_at = now() + interval '1 minute'")
+    left_behind = await add("lease_ends_at = now() - interval '1 second'")
+
+    assert await find_ready(database) == (left_behind, "support")
+    await append(database, left_behind, FINISHED, "done")
+    assert await find_ready(database) is None

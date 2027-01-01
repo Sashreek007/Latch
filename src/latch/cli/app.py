@@ -11,12 +11,12 @@ from uuid import UUID
 
 import typer
 from psycopg import OperationalError
-from psycopg.errors import UndefinedTable
+from psycopg.errors import UndefinedColumn, UndefinedTable
 
 from latch.core.events import ActionPlanned, ActionSettled, Event, RunFinished, RunStarted
 from latch.store.database import connect
 from latch.store.migrate import migrate
-from latch.store.runs import history, oldest_unfinished, start
+from latch.store.runs import find_ready, history, start
 from latch.worker.loop import Agent, work
 
 app = typer.Typer(no_args_is_help=True, add_completion=False)
@@ -71,7 +71,7 @@ def work_on_a_run() -> None:
 
     async def command() -> None:
         async with await connect() as connection:
-            found = await oldest_unfinished(connection)
+            found = await find_ready(connection)
             if found is None:
                 typer.echo("Nothing to do. Every run is done.")
                 return
@@ -108,8 +108,8 @@ def run(command: Coroutine[Any, Any, None]) -> None:
         asyncio.run(command)
     except OperationalError as error:
         fail(f"Can't use Postgres. Is it running?\n{error}")
-    except UndefinedTable:
-        fail("Latch's tables aren't there yet. Type `latch migrate` first.")
+    except (UndefinedTable, UndefinedColumn):
+        fail("Latch's tables are missing or too old. Type `latch migrate` first.")
 
 
 def fail(message: str) -> NoReturn:

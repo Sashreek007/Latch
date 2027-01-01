@@ -51,10 +51,13 @@ async def history(connection: AsyncConnection, run_id: UUID) -> list[Event]:
     return [from_json(text) for (text,) in rows]
 
 
-async def oldest_unfinished(connection: AsyncConnection) -> tuple[UUID, str] | None:
-    """The id and the agent of the run that has waited longest."""
+async def find_ready(connection: AsyncConnection) -> tuple[UUID, str] | None:
+    """The id and the agent of the run that has waited longest. None if no run is ready."""
     cursor = await connection.execute(
-        "SELECT id, agent FROM runs JOIN events ON run_id = id AND seq = 1"
-        " WHERE status <> 'done' ORDER BY at LIMIT 1"
+        "SELECT id, agent FROM runs"
+        " WHERE status = 'ready'"  # there's something to do
+        " AND wake_at <= now()"  # it isn't asleep
+        " AND (lease_ends_at IS NULL OR lease_ends_at <= now())"  # nobody has it
+        " ORDER BY wake_at LIMIT 1"
     )
     return await cursor.fetchone()

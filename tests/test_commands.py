@@ -3,6 +3,7 @@ import signal
 import subprocess
 import sys
 from pathlib import Path
+from typing import LiteralString
 from uuid import uuid4
 
 import pytest
@@ -94,10 +95,15 @@ def test_says_when_there_is_no_such_run() -> None:
     assert result.output == f"There is no run {run_id}\n"
 
 
-async def test_says_when_the_tables_are_missing(database: AsyncConnection) -> None:
-    await database.execute("DROP TABLE events, runs")
+@pytest.mark.parametrize(
+    "old", ["DROP TABLE events, runs", "ALTER TABLE runs DROP wake_at"], ids=["missing", "too old"]
+)
+async def test_says_when_the_tables_need_an_update(
+    database: AsyncConnection, old: LiteralString
+) -> None:
+    await database.execute(old)
 
     result = await asyncio.to_thread(latch, "work")
 
     assert result.exit_code == 1
-    assert result.output == "Latch's tables aren't there yet. Type `latch migrate` first.\n"
+    assert result.output == ("Latch's tables are missing or too old. Type `latch migrate` first.\n")
