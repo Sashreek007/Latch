@@ -17,6 +17,8 @@ uv run latch work          # press Ctrl-C halfway, then type it again
 
 `latch work` keeps looking for runs until you press Ctrl-C. Then it gives its run back, and another worker can carry on right away. If a worker crashes, that takes up to 30 seconds.
 
+If a run has an error, for example in a tool, the worker prints it and goes on with the other runs. It tries that run again after a minute.
+
 `uv run latch runs` lists all runs and where each one is. `uv run latch show` and a run's id prints everything that happened in it.
 
 ## Working on it

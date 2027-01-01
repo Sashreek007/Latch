@@ -16,6 +16,7 @@ from latch.store.clock import Clock
 from latch.store.runs import LostLease, append, claim, history, put_back, renew
 
 LOOK_AGAIN = 1  # seconds, when there was nothing to claim
+TRY_AGAIN = timedelta(minutes=1)  # when a run had an error
 
 
 @dataclass(frozen=True)
@@ -31,10 +32,11 @@ async def work(
     lease: timedelta,
     find_agent: Callable[[str], Agent],
     saved: Callable[[UUID, int, Event], None],
+    failed: Callable[[UUID, Exception], None],
 ) -> None:
-    """Never ends by itself. Calls `saved` for each event, with its run and its number."""
+    """Never ends by itself. Calls `saved` for each event, and `failed` when a run has an error."""
     while True:
-        if not await take_a_turn(connection, clock, lease, find_agent, saved):
+        if not await take_a_turn(connection, clock, lease, find_agent, saved, failed):
             await clock.sleep(LOOK_AGAIN)
 
 
@@ -44,6 +46,7 @@ async def take_a_turn(
     lease: timedelta,
     find_agent: Callable[[str], Agent],
     saved: Callable[[UUID, int, Event], None],
+    failed: Callable[[UUID, Exception], None],
 ) -> bool:
     """Claims a run, does one step and puts it back. False means there was nothing to claim."""
     claiming = asyncio.create_task(claim(connection, await clock.now(), lease))
@@ -53,19 +56,23 @@ async def take_a_turn(
             return False
 
         run_id, agent_name, ticket = claimed
-        agent = find_agent(agent_name)
-        async with asyncio.TaskGroup() as tasks:
-            heartbeat = tasks.create_task(keep_lease(connection, clock, lease, run_id, ticket))
-            done = await step(connection, agent, run_id)
-            heartbeat.cancel()
+        try:
+            async with asyncio.TaskGroup() as tasks:
+                heartbeat = tasks.create_task(keep_lease(connection, clock, lease, run_id, ticket))
+                done = await step(connection, find_agent(agent_name), run_id, ticket)
+                heartbeat.cancel()
+        except ExceptionGroup as group:
+            error = group.exceptions[0]  # a TaskGroup wraps every error, so take it out again
+            if isinstance(error, LostLease):
+                return True  # the step was stopped, and the run is somebody else's problem now
+            # If the database is gone, this fails too, and the worker stops.
+            await put_back(connection, run_id, ticket, await clock.now() + TRY_AGAIN)
+            failed(run_id, error)
+            return True
+
         if done:
             saved(run_id, *done)
         await put_back(connection, run_id, ticket, await clock.now())
-    except ExceptionGroup as group:
-        error = group.exceptions[0]  # a TaskGroup wraps every error, so take it out again
-        if isinstance(error, LostLease):
-            return True  # the step was stopped, and the run is somebody else's problem now
-        raise error from None
     except asyncio.CancelledError:  # somebody pressed Ctrl-C
         if claimed := await claiming:  # even if that was in the middle of the claim
             run_id, _, ticket = claimed
@@ -86,7 +93,9 @@ async def keep_lease(
         await renew(connection, run_id, ticket, await clock.now(), lease)
 
 
-async def step(connection: AsyncConnection, agent: Agent, run_id: UUID) -> tuple[int, Event] | None:
+async def step(
+    connection: AsyncConnection, agent: Agent, run_id: UUID, ticket: int
+) -> tuple[int, Event] | None:
     """Does the next step, saves it and gives it back. None means that the run is done."""
     events = await history(connection, run_id)
     state = fold(events)
@@ -102,7 +111,8 @@ async def step(connection: AsyncConnection, agent: Agent, run_id: UUID) -> tuple
         case None:
             return None
 
-    saving = asyncio.create_task(append(connection, run_id, event, apply(state, event).status))
+    status = apply(state, event).status
+    saving = asyncio.create_task(append(connection, run_id, ticket, event, status))
     try:
         number = await asyncio.shield(saving)
     except asyncio.CancelledError:

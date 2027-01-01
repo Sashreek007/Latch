@@ -126,15 +126,34 @@ async def test_says_when_there_is_no_such_agent(
 ) -> None:
     wrong_name = await asyncio.to_thread(latch, "start", "suport", TASK)
     assert wrong_name.exit_code == 1
-    assert "There is no agent 'suport' in tests.quick, only: support" in wrong_name.output
+    assert wrong_name.output == "There is no agent 'suport', only: support\n"
 
     monkeypatch.setenv("LATCH_AGENTS", "no.such.module")
-    wrong_module = await asyncio.to_thread(latch, "start", "support", TASK)
-    assert wrong_module.exit_code == 1
-    assert "Can't load the agents in no.such.module" in wrong_module.output
+    for command in (["start", "support", TASK], ["work"]):
+        wrong_module = await asyncio.to_thread(latch, *command)
+        assert wrong_module.exit_code == 1
+        assert "Can't load the agents in no.such.module" in wrong_module.output
 
     cursor = await database.execute("SELECT id FROM runs")
     assert await cursor.fetchall() == []
+
+
+async def test_one_bad_run_does_not_stop_the_worker(
+    database: AsyncConnection, capfd: pytest.CaptureFixture[str]
+) -> None:
+    clock = PostgresClock(database)
+    bad = await start(database, RunStarted(agent="gone", task=TASK), await clock.now())
+    good = await start(database, RunStarted(agent="support", task=TASK), await clock.now())
+
+    assert work(7) == [f"{str(good)[:8]}  {line}" for line in LINES[1:]]
+
+    assert capfd.readouterr().err == (
+        f"{str(bad)[:8]}  Trying again in a minute."
+        " LookupError: There is no agent 'gone', only: support\n"
+    )
+    assert sorted(await overview(database, await clock.now())) == sorted(
+        [(bad, "gone", 1, "asleep"), (good, "support", 8, "done")]
+    )
 
 
 def test_says_when_there_is_no_such_run() -> None:

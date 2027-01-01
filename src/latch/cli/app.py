@@ -60,7 +60,10 @@ def start_a_run(agent: str, task: str) -> None:
     """Save a new run and print its id. `latch work` does the work."""
 
     async def command() -> None:
-        find_agent(agent)  # stops here if there's no such agent
+        try:
+            find_agent(agent)
+        except LookupError as error:
+            fail(str(error))
         async with await connect() as connection:
             now = await PostgresClock(connection).now()
             typer.echo(await start(connection, RunStarted(agent=agent, task=task), now))
@@ -75,12 +78,17 @@ def start_a_worker() -> None:
     def saved(run_id: UUID, number: int, event: Event) -> None:
         typer.echo(f"{str(run_id)[:8]}  {describe(number, event)}")
 
+    def failed(run_id: UUID, error: Exception) -> None:
+        problem = f"{type(error).__name__}: {error}"
+        typer.echo(f"{str(run_id)[:8]}  Trying again in a minute. {problem}", err=True)
+
     lease = read_lease()
+    load_agents()  # stops here if they can't be loaded, because then no run would work
 
     async def command() -> None:
         async with await connect() as connection:
             typer.echo(f"Worker {os.getpid()}. It looks for runs until you press Ctrl-C.")
-            await work(connection, PostgresClock(connection), lease, find_agent, saved)
+            await work(connection, PostgresClock(connection), lease, find_agent, saved, failed)
 
     try:
         run(command())
@@ -150,7 +158,14 @@ def read_lease() -> timedelta:
 
 
 def find_agent(name: str) -> Agent:
-    """Looks in the Python module that LATCH_AGENTS names. Without it, that's the example."""
+    agents = load_agents()
+    if name not in agents:
+        raise LookupError(f"There is no agent {name!r}, only: {', '.join(agents)}")
+    return agents[name]
+
+
+def load_agents() -> dict[str, Agent]:
+    """All agents in the Python module that LATCH_AGENTS names. Without it, that's the example."""
     module = os.environ.get("LATCH_AGENTS") or "examples.support.agent"
     if os.getcwd() not in sys.path:  # so that Python also looks in the folder you're in
         sys.path.insert(0, os.getcwd())
@@ -158,11 +173,7 @@ def find_agent(name: str) -> Agent:
         found = vars(importlib.import_module(module)).values()
     except ModuleNotFoundError as error:
         fail(f"Can't load the agents in {module}: {error}. Are you in the right folder?")
-
-    agents = {value.name: value for value in found if isinstance(value, Agent)}
-    if name not in agents:
-        fail(f"There is no agent {name!r} in {module}, only: {', '.join(agents)}")
-    return agents[name]
+    return {value.name: value for value in found if isinstance(value, Agent)}
 
 
 def describe(number: int, event: Event) -> str:
