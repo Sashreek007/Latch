@@ -11,6 +11,10 @@ from latch.core.state import Status
 LEASE = timedelta(seconds=30)  # how long a worker borrows a run, if nobody says otherwise
 
 
+class LostLease(Exception):
+    """Another worker has taken the run."""
+
+
 async def start(connection: AsyncConnection, started: RunStarted, now: datetime) -> UUID:
     """Saves a new run with its first event, and returns the run's id."""
     run_id = uuid4()
@@ -56,13 +60,13 @@ async def history(connection: AsyncConnection, run_id: UUID) -> list[Event]:
 
 async def claim(
     connection: AsyncConnection, now: datetime, lease: timedelta = LEASE
-) -> tuple[UUID, str] | None:
-    """Borrows the run that has waited longest. Returns its id and agent, or None if none is ready.
+) -> tuple[UUID, str, int] | None:
+    """Borrows the run that has waited longest. Returns its id, its agent and a ticket.
 
-    Two workers that ask at the same moment never get the same run.
+    Two workers that ask at the same moment never get the same run. None means no run is ready.
     """
     cursor = await connection.execute(
-        "UPDATE runs SET lease_ends_at = %(now)s + %(lease)s"
+        "UPDATE runs SET lease_ends_at = %(now)s + %(lease)s, ticket = ticket + 1"
         " WHERE id = ("
         "  SELECT id FROM runs"
         "  WHERE status = 'ready'"  # there's something to do
@@ -71,19 +75,22 @@ async def claim(
         "  ORDER BY wake_at LIMIT 1"
         "  FOR UPDATE SKIP LOCKED"  # don't wait for a run that someone is taking right now
         " )"
-        " RETURNING id, agent",
+        " RETURNING id, agent, ticket",
         {"now": now, "lease": lease},
     )
     return await cursor.fetchone()
 
 
 async def renew(
-    connection: AsyncConnection, run_id: UUID, now: datetime, lease: timedelta = LEASE
+    connection: AsyncConnection, run_id: UUID, ticket: int, now: datetime, lease: timedelta = LEASE
 ) -> None:
     """Borrows the run for longer, because its worker is still busy."""
-    await connection.execute(
-        "UPDATE runs SET lease_ends_at = %s + %s WHERE id = %s", [now, lease, run_id]
+    cursor = await connection.execute(
+        "UPDATE runs SET lease_ends_at = %s + %s WHERE id = %s AND ticket = %s",
+        [now, lease, run_id, ticket],
     )
+    if cursor.rowcount == 0:
+        raise LostLease(f"Another worker has run {run_id} now")
 
 
 async def put_back(connection: AsyncConnection, run_id: UUID, now: datetime) -> None:

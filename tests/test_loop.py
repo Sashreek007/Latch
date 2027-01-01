@@ -161,6 +161,27 @@ async def test_a_slow_tool_is_used_only_once(database: AsyncConnection, seconds:
     assert await lease_ends_at(database) is None
 
 
+async def test_stops_when_another_worker_has_the_run(database: AsyncConnection) -> None:
+    clock = PretendClock()
+    run_id = await start(database, STARTED, NOON)
+    for _ in range(3):
+        await step(database, new_agent(), run_id)
+
+    async def falls_asleep(order: int) -> str:
+        async with await another(database) as mine:
+            assert await claim(mine, after(40)) == (run_id, "support", 2)
+        clock.advance(40)  # only now this worker notices how late it is
+        await asyncio.sleep(5)
+        return "This is too late"
+
+    agent = Agent("support", new_agent().model, {"look_up_order": falls_asleep})
+    async with asyncio.timeout(2):
+        assert await take_a_turn(database, clock, LEASE, lambda name: agent, ignore)
+
+    assert await history(database, run_id) == WHOLE_RUN[:4]  # it saved nothing
+    assert await lease_ends_at(database) == after(70)  # and left the other one's lease alone
+
+
 @pytest.mark.parametrize("saved", range(1, 9))
 async def test_a_new_worker_carries_on_after_any_event(
     database: AsyncConnection, saved: int

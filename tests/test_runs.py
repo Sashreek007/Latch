@@ -6,7 +6,7 @@ from psycopg import AsyncConnection
 
 from latch.core.events import ActionPlanned, ActionSettled, Event, RunFinished, RunStarted
 from latch.core.state import apply, fold
-from latch.store.runs import append, claim, history, overview, put_back, renew, start
+from latch.store.runs import LostLease, append, claim, history, overview, put_back, renew, start
 from tests.helpers import NOON, after, another
 
 STARTED = RunStarted(agent="support", task="My mug arrived broken")
@@ -145,36 +145,48 @@ async def test_claims_the_run_that_has_waited_longest(database: AsyncConnection)
     # Postgres may return rows in any order. This makes it start with the second run.
     await database.execute("UPDATE runs SET agent = agent WHERE id = %s", [first])
 
-    assert await claim(database, after(2)) == (first, "support")
+    assert await claim(database, after(2)) == (first, "support", 1)
     await put_back(database, first, after(3))
-    assert await claim(database, after(4)) == (second, "refunds")
-    assert await claim(database, after(4)) == (first, "support")
+    assert await claim(database, after(4)) == (second, "refunds", 1)
+    assert await claim(database, after(4)) == (first, "support", 2)
     assert await claim(database, after(4)) is None
 
     await put_back(database, second, after(5))
-    assert await claim(database, after(6)) == (second, "refunds")
+    assert await claim(database, after(6)) == (second, "refunds", 2)
     assert await claim(database, after(6)) is None  # the first one is still borrowed
 
 
 async def test_a_claim_ends_after_30_seconds(database: AsyncConnection) -> None:
     run_id = await start(database, STARTED, NOON)
 
-    assert await claim(database, NOON) == (run_id, "support")
+    assert await claim(database, NOON) == (run_id, "support", 1)
     assert await claim(database, after(29.9)) is None
-    assert await claim(database, after(30)) == (run_id, "support")
+    assert await claim(database, after(30)) == (run_id, "support", 2)
 
 
 async def test_renews_only_its_own_run(database: AsyncConnection) -> None:
     first = await start(database, STARTED, after(0))
     second = await start(database, STARTED, after(1))
-    assert await claim(database, after(2)) == (first, "support")
-    assert await claim(database, after(2)) == (second, "support")
+    assert await claim(database, after(2)) == (first, "support", 1)
+    assert await claim(database, after(2)) == (second, "support", 1)
 
-    await renew(database, first, after(20))
+    await renew(database, first, 1, after(20))
 
-    assert await claim(database, after(49.9)) == (second, "support")
+    assert await claim(database, after(49.9)) == (second, "support", 2)
     assert await claim(database, after(49.9)) is None
-    assert await claim(database, after(50)) == (first, "support")
+    assert await claim(database, after(50)) == (first, "support", 2)
+
+
+async def test_cannot_renew_a_run_that_another_worker_has(
+    database: AsyncConnection, run_id: UUID
+) -> None:
+    await claim(database, NOON)
+    await renew(database, run_id, 1, after(40))  # late, but nobody else wanted the run
+
+    assert await claim(database, after(80)) == (run_id, "support", 2)
+    with pytest.raises(LostLease):
+        await renew(database, run_id, 1, after(81))
+    await renew(database, run_id, 2, after(81))
 
 
 async def test_never_claims_a_run_that_is_done_or_asleep(database: AsyncConnection) -> None:
@@ -183,7 +195,7 @@ async def test_never_claims_a_run_that_is_done_or_asleep(database: AsyncConnecti
     asleep = await start(database, STARTED, after(60))
 
     assert await claim(database, after(59.9)) is None
-    assert await claim(database, after(60)) == (asleep, "support")
+    assert await claim(database, after(60)) == (asleep, "support", 1)
     assert await claim(database, after(60)) is None
 
 
@@ -207,10 +219,10 @@ async def test_nobody_waits_for_a_slow_worker(database: AsyncConnection, run_id:
     other = await start(database, STARTED, NOON)
 
     async with await another(database) as slow, slow.transaction():
-        assert await claim(slow, NOON) == (run_id, "support")  # and it isn't finished with that yet
+        assert await claim(slow, NOON) == (run_id, "support", 1)  # it isn't finished with that yet
 
         async with asyncio.timeout(2):
-            assert await claim(database, NOON) == (other, "support")
+            assert await claim(database, NOON) == (other, "support", 1)
 
 
 async def test_the_overview_says_where_each_run_is(database: AsyncConnection) -> None:
