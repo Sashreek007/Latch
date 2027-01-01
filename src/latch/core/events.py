@@ -4,7 +4,6 @@ An event says what already happened, so it never changes. A run's list of events
 """
 
 import re
-from collections.abc import Mapping
 from typing import Annotated, Literal
 
 from pydantic import AfterValidator, BaseModel, Field, JsonValue, TypeAdapter
@@ -15,8 +14,21 @@ def _storable(text: str) -> str:
     return re.sub(r"[\x00\ud800-\udfff]", "�", text)
 
 
+def _all_storable(value: JsonValue) -> JsonValue:
+    match value:
+        case str():
+            return _storable(value)
+        case list():
+            return [_all_storable(item) for item in value]
+        case dict():
+            return {_storable(key): _all_storable(item) for key, item in value.items()}
+        case _:
+            return value
+
+
 # Text from outside. Saving it must never fail, because what it says already happened.
 Text = Annotated[str, AfterValidator(_storable)]
+Arguments = Annotated[dict[str, JsonValue], AfterValidator(_all_storable)]
 
 
 class RunStarted(BaseModel, frozen=True, extra="forbid"):
@@ -30,8 +42,8 @@ class ActionPlanned(BaseModel, frozen=True, extra="forbid", allow_inf_nan=False)
 
     type: Literal["action_planned"] = "action_planned"
     action_id: str
-    tool: str
-    arguments: Mapping[str, JsonValue]
+    tool: Text
+    arguments: Arguments
 
 
 class ActionSettled(BaseModel, frozen=True, extra="forbid"):

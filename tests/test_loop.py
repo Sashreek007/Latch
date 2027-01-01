@@ -1,7 +1,7 @@
 import asyncio
 from collections.abc import Awaitable, Callable
 from dataclasses import replace
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from uuid import UUID
 
 import pytest
@@ -101,10 +101,10 @@ async def test_two_runs_take_turns_until_both_are_done(database: AsyncConnection
 
 async def test_each_tool_is_found_by_its_name(database: AsyncConnection) -> None:
     @tool(kind="read")
-    async def count_mugs(color: str) -> str:
-        return f"12 {color} mugs"
+    async def count_mugs(day: date) -> str:
+        return f"12 mugs in {day.year}"  # it gets a real date, not only text
 
-    count = UseTool(tool="count_mugs", arguments={"color": "blue"})
+    count = UseTool(tool="count_mugs", arguments={"day": "2027-01-01"})
     model = ScriptedModel([LOOK_UP, count, LOOK_UP, ANSWER])
     run_id = await start(database, STARTED, NOON)
     await finish(database, PretendClock(), Agent("support", model, [count_mugs, look_up_order]))
@@ -113,9 +113,44 @@ async def test_each_tool_is_found_by_its_name(database: AsyncConnection) -> None
     results = [event.result for event in events if isinstance(event, ActionSettled)]
     assert results[1::2] == [  # every second one is from a tool, the others are from the model
         "One blue mug, delivered",
-        "12 blue mugs",
+        "12 mugs in 2027",
         "One blue mug, delivered",
     ]
+
+
+@pytest.mark.parametrize(
+    ("wrong", "problem"),
+    [
+        (UseTool(tool="look_up", arguments={"order": 1042}), "no tool 'look_up'"),
+        (UseTool(tool="look_up_order", arguments={"order": "blue"}), "order: Input should be"),
+        (UseTool(tool="look_up_order", arguments={}), "order: Field required"),
+        (UseTool(tool="look_up_order", arguments={"order": "\x00"}), "�"),
+        (UseTool(tool="look_up_order", arguments={"\ud83d": 1}), "�"),
+    ],
+    ids=["no such tool", "wrong type", "missing", "zero", "half an emoji"],
+)
+async def test_a_wrong_request_goes_back_to_the_model(
+    database: AsyncConnection, wrong: UseTool, problem: str
+) -> None:
+    used: list[int] = []
+
+    async def counts(order: int) -> str:
+        used.append(order)
+        return await look_up_order(order)
+
+    agent = replace(agent_with(counts), model=ScriptedModel([wrong, LOOK_UP, ANSWER]))
+    run_id = await start(database, STARTED, NOON)
+    await finish(database, PretendClock(), agent)
+
+    events = await history(database, run_id)
+    planned, refused, asked_again = events[3:6]
+    assert planned == ActionPlanned(action_id="a2", tool=wrong.tool, arguments=wrong.arguments)
+    assert isinstance(refused, ActionSettled)
+    assert (refused.action_id, refused.outcome) == ("a2", "refused")
+    assert problem in refused.result
+    assert asked_again == ActionPlanned(action_id="a3", tool=MODEL, arguments={})
+    assert events[-1] == WHOLE_RUN[-1]
+    assert used == [1042]  # only the right request
 
 
 def test_two_tools_cant_have_the_same_name() -> None:

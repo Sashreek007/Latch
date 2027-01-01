@@ -15,7 +15,7 @@ from latch.core.steps import MODEL, Do, Finish, Plan, Stop, next_step
 from latch.models.scripted import ScriptedModel
 from latch.store.clock import Clock
 from latch.store.runs import LostLease, append, claim, history, put_back, renew
-from latch.tools.tool import Tool
+from latch.tools.tool import Tool, WrongRequest, find
 
 LOOK_AGAIN = 1  # seconds, when there was nothing to claim
 TRY_AGAIN = timedelta(minutes=1)  # when a run had an error
@@ -116,8 +116,7 @@ async def step(
         case Plan(tool, arguments):
             event = ActionPlanned(action_id=f"a{state.steps + 1}", tool=tool, arguments=arguments)
         case Do(action):
-            result = await do(agent, action, events)
-            event = ActionSettled(action_id=action.action_id, outcome="happened", result=result)
+            event = await do(agent, action, events)
         case Finish(answer):
             event = RunFinished(answer=answer)
         case Stop(reason):
@@ -135,9 +134,17 @@ async def step(
     return number, event
 
 
-async def do(agent: Agent, action: ActionPlanned, events: Sequence[Event]) -> str:
+async def do(agent: Agent, action: ActionPlanned, events: Sequence[Event]) -> ActionSettled:
+    """Asks the model or uses the tool, and says how that ended."""
     if action.tool == MODEL:
         reply = await agent.model.ask(events)
-        return reply.model_dump_json()
-    tools = {tool.name: tool for tool in agent.tools}
-    return await tools[action.tool](**action.arguments)
+        return ActionSettled(
+            action_id=action.action_id, outcome="happened", result=reply.model_dump_json()
+        )
+    try:
+        tool = find(agent.tools, action.tool)
+        arguments = tool.check(action.arguments)
+    except WrongRequest as problem:  # nothing was sent, and the model can try something else
+        return ActionSettled(action_id=action.action_id, outcome="refused", result=str(problem))
+    result = await tool(**arguments)
+    return ActionSettled(action_id=action.action_id, outcome="happened", result=result)

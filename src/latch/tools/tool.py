@@ -1,10 +1,14 @@
 """The `@tool` decorator. It labels a function that an agent can use."""
 
 import inspect
-from collections.abc import Awaitable, Callable
+import json
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from typing import Any, Literal, get_args
 
+from pydantic import BaseModel, ValidationError, create_model
+
+from latch.core.events import Arguments
 from latch.core.steps import MODEL
 
 # If Latch sent something and got no reply, how can it find out what happened?
@@ -17,17 +21,44 @@ Kind = Literal[
 ]
 
 
+class WrongRequest(Exception):
+    """The model asked for something that doesn't work. The message is for the model."""
+
+
 @dataclass(frozen=True)
 class Tool:
     name: str
     kind: Kind
     description: str  # the model reads this to choose a tool
+    arguments: type[BaseModel]  # one field for each argument of the function
     function: Callable[..., Awaitable[str]]
     lookup: Callable[..., Awaitable[object]] | None
 
     def __call__(self, *args: Any, **kwargs: Any) -> Awaitable[str]:
         """Makes `refund(1042)` work, as if it was still a function."""
         return self.function(*args, **kwargs)
+
+    def check(self, arguments: Arguments) -> dict[str, Any]:
+        """The arguments with the function's own types, or a WrongRequest if they don't fit."""
+        text = json.dumps(arguments, ensure_ascii=False)
+        if "�" in text:
+            raise WrongRequest(f"{self.name} can't use a character that nobody can read: �")
+        try:
+            return dict(self.arguments.model_validate_json(text, strict=True))
+        except ValidationError as error:
+            problems = [
+                f"{'.'.join(str(part) for part in problem['loc'])}: {problem['msg']}"
+                for problem in error.errors()
+            ]
+            raise WrongRequest(f"Wrong arguments for {self.name}. {'; '.join(problems)}") from error
+
+
+def find(tools: Sequence[Tool], name: str) -> Tool:
+    for tool in tools:
+        if tool.name == name:
+            return tool
+    names = ", ".join(tool.name for tool in tools)
+    raise WrongRequest(f"There is no tool {name!r}, only: {names}")
 
 
 def tool(
@@ -48,6 +79,20 @@ def tool(
             raise ValueError(f"{name} needs a function that asks if it happened: lookup=...")
         if kind != "lookup" and lookup is not None:
             raise ValueError(f"{name} has a lookup function, but its kind is {kind!r}")
-        return Tool(name, kind, inspect.getdoc(function) or "", function, lookup)
+        return Tool(
+            name, kind, inspect.getdoc(function) or "", read_arguments(function), function, lookup
+        )
 
     return label
+
+
+def read_arguments(function: Callable[..., Awaitable[str]]) -> type[BaseModel]:
+    """Makes a Pydantic model with one field for each argument of the function."""
+    fields: dict[str, Any] = {}
+    for argument in inspect.signature(function, eval_str=True).parameters.values():
+        by_name = argument.kind in (argument.POSITIONAL_OR_KEYWORD, argument.KEYWORD_ONLY)
+        if not by_name or argument.annotation is argument.empty:
+            raise ValueError(f"{function.__name__} needs a name and a type for {argument.name}")
+        default = ... if argument.default is argument.empty else argument.default
+        fields[argument.name] = (argument.annotation, default)
+    return create_model(function.__name__, __config__={"extra": "forbid"}, **fields)
