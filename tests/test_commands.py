@@ -25,22 +25,28 @@ from latch.store.database import LOCAL
 from latch.store.runs import append, overview, start
 from tests.helpers import LINES, TASK
 
+FINISHING = "Finishing this step first. Press Ctrl-C again to stop at once.\n"
+
 
 def latch(*words: str) -> Result:
     return CliRunner().invoke(app, words)
 
 
 def work(lines: int) -> list[str]:
-    """Starts a real worker, reads this many lines, and presses Ctrl-C."""
+    """Starts a real worker, reads this many lines, and presses Ctrl-C.
+
+    Returns these lines, and what it still prints after that.
+    """
     command = [Path(sys.executable).parent / "latch", "work"]
     with subprocess.Popen(command, stdout=subprocess.PIPE, text=True) as worker:
         assert worker.stdout is not None
         assert worker.stdout.readline().startswith(f"Worker {worker.pid}. ")
         printed = [worker.stdout.readline().rstrip() for _ in range(lines)]
         worker.send_signal(signal.SIGINT)
-        assert worker.stdout.read() == "\nStopped. Type `latch work` to carry on.\n"
+        *more, empty, stopped = worker.stdout.read().splitlines()
+        assert (empty, stopped) == ("", "Stopped. Type `latch work` to carry on.")
     assert worker.returncode == 130
-    return printed
+    return printed + more
 
 
 @pytest.fixture(autouse=True)
@@ -144,9 +150,41 @@ async def test_carries_on_after_ctrl_c(
     clock = PostgresClock(database)
     run_id = await start(database, RunStarted(agent="support", task=TASK), await clock.now())
 
-    # The example's agent waits a second before it answers, so this stops it in the middle.
+    # The example's model needs a second for its answer, so this is in the middle of a step.
     monkeypatch.setenv("LATCH_AGENTS", "examples.support.agent")
-    assert work(2) == [f"{str(run_id)[:8]}  {line}" for line in LINES[1:3]]
+    assert work(2) == [f"{str(run_id)[:8]}  {line}" for line in LINES[1:4]]
+    assert await overview(database, await clock.now()) == [(run_id, "support", 4, "ready")]
+
+    monkeypatch.setenv("LATCH_AGENTS", "tests.quick")
+    assert work(7) == [f"{str(run_id)[:8]}  {line}" for line in LINES[4:]]
+
+
+async def test_ctrl_c_twice_stops_at_once(
+    database: AsyncConnection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clock = PostgresClock(database)
+    run_id = await start(database, RunStarted(agent="support", task=TASK), await clock.now())
+
+    monkeypatch.setenv("LATCH_AGENTS", "tests.stuck")  # its model never answers
+    command = [Path(sys.executable).parent / "latch", "work"]
+    with subprocess.Popen(
+        command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True
+    ) as worker:
+        assert worker.stdout is not None and worker.stderr is not None
+        for _ in range(3):
+            worker.stdout.readline()
+        try:
+            worker.send_signal(signal.SIGINT)
+            assert [worker.stderr.readline() for _ in range(2)] == ["\n", FINISHING]
+            await asyncio.sleep(0.2)
+            assert worker.poll() is None
+
+            worker.send_signal(signal.SIGINT)
+            assert worker.wait(5) == 130
+        finally:
+            worker.kill()  # if it didn't stop, the test shouldn't wait for it forever
+        assert worker.stdout.read() == "\nStopped. Type `latch work` to carry on.\n"
+        assert worker.stderr.read() == ""
     assert await overview(database, await clock.now()) == [(run_id, "support", 3, "ready")]
 
     monkeypatch.setenv("LATCH_AGENTS", "tests.quick")
@@ -200,7 +238,8 @@ async def test_one_bad_run_does_not_stop_the_worker(
 
     assert work(10) == [f"{str(good)[:8]}  {line}" for line in LINES[1:]]
 
-    assert capfd.readouterr().err == (
+    err = capfd.readouterr().err.removesuffix(f"\n{FINISHING}")  # if it was still saving
+    assert err == (
         f"{str(bad)[:8]}  Looking at it again in a minute."
         " LookupError: There is no agent 'gone', only: support\n"
     )

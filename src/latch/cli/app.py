@@ -97,6 +97,9 @@ def start_a_worker() -> None:
         problem = f"{type(error).__name__}: {error}"
         typer.echo(f"{str(run_id)[:8]}  Looking at it again in a minute. {problem}", err=True)
 
+    def stopping() -> None:
+        typer.echo("\nFinishing this step first. Press Ctrl-C again to stop at once.", err=True)
+
     lease = read_lease()
     load_agents()  # stops here if they can't be loaded, because then no run would work
 
@@ -110,7 +113,7 @@ def start_a_worker() -> None:
             try:
                 async with connection:
                     clock = PostgresClock(connection)
-                    return await work(connection, clock, lease, find_agent, saved, failed)
+                    return await work(connection, clock, lease, find_agent, saved, failed, stopping)
             except OperationalError as error:
                 reason = str(error).partition("\n")[0]
                 typer.echo(f"Lost Postgres, trying again every second. {reason}", err=True)

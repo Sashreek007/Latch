@@ -453,7 +453,7 @@ async def test_finds_a_run_that_comes_later(database: AsyncConnection) -> None:
         if isinstance(event, RunFinished):
             done.set()
 
-    worker = asyncio.create_task(work(database, clock, LEASE, new_agent, saved, stop))
+    worker = asyncio.create_task(work(database, clock, LEASE, new_agent, saved, stop, lambda: None))
     async with await another(database) as mine, asyncio.timeout(5):
         while not clock.sleeping:  # it looks, and finds nothing
             await asyncio.sleep(0.001)
@@ -649,57 +649,103 @@ async def test_stops_when_the_database_is_gone(database: AsyncConnection) -> Non
     assert failures == []  # it can't promise to try this run again
 
 
-async def test_ctrl_c_gives_the_run_back(database: AsyncConnection) -> None:
+async def test_ctrl_c_waits_for_the_tool(database: AsyncConnection) -> None:
+    clock = PretendClock()
     run_id = await start(database, STARTED, NOON)
-    waiting = asyncio.Event()
+    started, waiting = asyncio.Event(), asyncio.Event()
+    used: list[int] = []
+
+    async def takes_three_leases(order: int) -> str:
+        used.append(order)
+        started.set()
+        await waiting.wait()
+        async with await another(database) as mine, asyncio.timeout(5):
+            for _ in range(10):
+                clock.advance(10)
+                while await lease_ends_at(mine) != clock.time + LEASE or not clock.sleeping:
+                    await asyncio.sleep(0.001)
+                assert await claim(mine, clock.time) is None  # the heartbeat goes on too
+        return await look_up_order(order)
+
+    agent = agent_with(takes_three_leases)
+    worker = asyncio.create_task(
+        work(database, clock, LEASE, lambda name: agent, ignore, stop, waiting.set)
+    )
+    async with asyncio.timeout(5):
+        await started.wait()
+        worker.cancel()  # this is what Ctrl-C does
+        with pytest.raises(asyncio.CancelledError):
+            await worker
+
+    assert used == [1042]
+    assert await history(database, run_id) == WHOLE_RUN[:7]  # the result is saved, and no more
+    assert await claim(database, clock.time) is not None
+
+
+async def test_ctrl_c_twice_stops_at_once(database: AsyncConnection) -> None:
+    run_id = await start(database, STARTED, NOON)
+    started, waiting = asyncio.Event(), asyncio.Event()
 
     async def takes_forever(order: int) -> str:
-        waiting.set()
+        started.set()
         await asyncio.sleep(60)
         return "This is too late"
 
     agent = agent_with(takes_forever)
     worker = asyncio.create_task(
-        work(database, PretendClock(), LEASE, lambda name: agent, ignore, stop)
+        work(database, PretendClock(), LEASE, lambda name: agent, ignore, stop, waiting.set)
     )
     async with asyncio.timeout(5):
+        await started.wait()
+        worker.cancel()
         await waiting.wait()
-        worker.cancel()  # this is what Ctrl-C does
+        await asyncio.sleep(0.05)
+        assert not worker.done()
+
+        worker.cancel()
         with pytest.raises(asyncio.CancelledError):
             await worker
 
-    assert await history(database, run_id) == WHOLE_RUN[:6]
+    assert await history(database, run_id) == WHOLE_RUN[:6]  # the next worker makes it unsure
     assert await claim(database, NOON) is not None
 
 
-async def test_ctrl_c_works_when_postgres_has_just_gone(database: AsyncConnection) -> None:
+@pytest.mark.parametrize("twice", [True, False])
+async def test_ctrl_c_works_when_postgres_has_just_gone(
+    database: AsyncConnection, twice: bool
+) -> None:
     await start(database, STARTED, NOON)
-    waiting = asyncio.Event()
+    started, waiting = asyncio.Event(), asyncio.Event()
 
-    async def takes_forever(order: int) -> str:
-        waiting.set()
-        await asyncio.sleep(60)
-        return "This is too late"
+    async def takes_a_while(order: int) -> str:
+        started.set()
+        await waiting.wait()
+        await asyncio.sleep(60 if twice else 0.01)
+        return "Nobody can save this"
 
-    agent = agent_with(takes_forever)
+    agent = agent_with(takes_a_while)
     async with asyncio.timeout(5), await another(database) as mine:
         worker = asyncio.create_task(
-            work(mine, PretendClock(), LEASE, lambda name: agent, ignore, stop)
+            work(mine, PretendClock(), LEASE, lambda name: agent, ignore, stop, waiting.set)
         )
-        await waiting.wait()
+        await started.wait()
         mine.pgconn.finish()  # the worker doesn't know it yet
         worker.cancel()
+        if twice:
+            await waiting.wait()
+            worker.cancel()
         with pytest.raises(asyncio.CancelledError):  # not an OperationalError
             await worker
 
 
+@pytest.mark.parametrize("twice", [True, False])
 @pytest.mark.parametrize("moment", ["before", "after"])
 @pytest.mark.parametrize(
     ("slow", "agents", "before", "events"),
     [
-        ("claim", {"support": new_agent()}, 1, 1),
+        ("claim", {"support": new_agent()}, 1, 2),
         ("append", {"support": new_agent()}, 1, 2),
-        ("append", {"support": new_agent()}, 2, 3),  # it says "sent", but nothing was sent
+        ("append", {"support": new_agent()}, 2, 4),  # it finishes "sent", the call and the result
         ("put_back", {"support": new_agent()}, 1, 2),
         ("put_back", {}, 1, 1),  # the run has an error, because there's no such agent
     ],
@@ -712,9 +758,10 @@ async def test_ctrl_c_can_come_at_any_moment(
     before: int,
     events: int,
     moment: str,
+    twice: bool,
 ) -> None:
     run_id = await start_at(database, events=before)
-    now = asyncio.Event()
+    now, waiting = asyncio.Event(), asyncio.Event()
     real = getattr(runs, slow)
 
     async def slower(*arguments: object) -> object:
@@ -726,19 +773,32 @@ async def test_ctrl_c_can_come_at_any_moment(
         await asyncio.sleep(0.02)
         return result
 
+    def failed(run_id: UUID, error: Exception) -> None:
+        assert agents == {}
+
     monkeypatch.setattr(f"latch.worker.loop.{slow}", slower)
     worker = asyncio.create_task(
-        work(database, PretendClock(), LEASE, agents.__getitem__, ignore, stop)
+        work(database, PretendClock(), LEASE, agents.__getitem__, ignore, failed, waiting.set)
     )
     async with asyncio.timeout(5):
         await now.wait()
         worker.cancel()
+        if twice:
+            await waiting.wait()
+            worker.cancel()
         with pytest.raises(asyncio.CancelledError):
             await worker
 
-    # A save that had begun is finished, and the run is free.
-    assert await history(database, run_id) == WHOLE_RUN[:events]
-    assert await claim(database, NOON) is not None
+    saved = await history(database, run_id)
+    if twice:
+        assert before <= len(saved) <= events
+        assert saved == WHOLE_RUN[: len(saved)]
+    else:
+        assert saved == WHOLE_RUN[:events]  # a turn that had begun is finished
+        if agents:
+            assert await claim(database, NOON) is not None
+            return
+    assert await claim(database, after(60)) is not None  # at the latest when the lease ends
 
 
 async def test_ctrl_c_while_a_save_is_refused(
@@ -756,7 +816,9 @@ async def test_ctrl_c_while_a_save_is_refused(
         return await runs.append(connection, run_id, ticket, event, status)
 
     monkeypatch.setattr("latch.worker.loop.append", late_append)
-    worker = asyncio.create_task(work(database, PretendClock(), LEASE, new_agent, ignore, stop))
+    worker = asyncio.create_task(
+        work(database, PretendClock(), LEASE, new_agent, ignore, stop, lambda: None)
+    )
     async with asyncio.timeout(5):
         await saving.wait()
         worker.cancel()

@@ -51,13 +51,24 @@ async def work(
     find_agent: Callable[[str], Agent],
     saved: Callable[[UUID, int, Event], None],
     failed: Callable[[UUID, Exception], None],
+    stopping: Callable[[], None],
 ) -> None:
     """Calls `saved` for each event, and `failed` when a run has an error.
 
-    Only ends with an OperationalError, when Postgres is gone.
+    Only ends with an OperationalError, when Postgres is gone, or after Ctrl-C. If it has to finish
+    a turn before that, it calls `stopping`.
     """
     while True:
-        if not await take_a_turn(connection, clock, lease, find_agent, saved, failed):
+        turn = asyncio.create_task(take_a_turn(connection, clock, lease, find_agent, saved, failed))
+        try:
+            found_a_run = await asyncio.shield(turn)
+        except asyncio.CancelledError:  # somebody pressed Ctrl-C
+            if not turn.done():
+                stopping()
+                with suppress(OperationalError):
+                    await turn  # maybe it's in the middle of a refund. A second Ctrl-C ends it too.
+            raise
+        if not found_a_run:
             await clock.sleep(LOOK_AGAIN)
 
 
@@ -70,34 +81,29 @@ async def take_a_turn(
     failed: Callable[[UUID, Exception], None],
 ) -> bool:
     """Claims a run, does one step and puts it back. False means there was nothing to claim."""
-    claiming = asyncio.create_task(claim(connection, await clock.now(), lease))
+    claimed = await claim(connection, await clock.now(), lease)
+    if claimed is None:
+        return False
+
+    run_id, agent_name, ticket = claimed
     try:
-        claimed = await asyncio.shield(claiming)
-        if claimed is None:
-            return False
-
-        run_id, agent_name, ticket = claimed
-        try:
-            async with asyncio.TaskGroup() as tasks:
-                heartbeat = tasks.create_task(keep_lease(connection, clock, lease, run_id, ticket))
-                await step(connection, find_agent(agent_name), run_id, ticket, saved)
-                heartbeat.cancel()
-        except ExceptionGroup as group:
-            error = group.exceptions[0]  # a TaskGroup wraps every error, so take it out again
-            if isinstance(error, LostLease):
-                return True  # the step was stopped, and the run is somebody else's problem now
-            # If Postgres is gone, this fails too, and the worker has to connect again.
-            await put_back(connection, run_id, ticket, await clock.now() + TRY_AGAIN)
-            failed(run_id, error)
-            return True
-
+        async with asyncio.TaskGroup() as tasks:
+            heartbeat = tasks.create_task(keep_lease(connection, clock, lease, run_id, ticket))
+            await step(connection, find_agent(agent_name), run_id, ticket, saved)
+            heartbeat.cancel()
+    except ExceptionGroup as group:
+        error = group.exceptions[0]  # a TaskGroup wraps every error, so take it out again
+        if isinstance(error, LostLease):
+            return True  # the step was stopped, and the run is somebody else's problem now
+        # If Postgres is gone, this fails too, and the worker has to connect again.
+        await put_back(connection, run_id, ticket, await clock.now() + TRY_AGAIN)
+        failed(run_id, error)
+        return True
+    except asyncio.CancelledError:  # somebody pressed Ctrl-C twice
         await put_back(connection, run_id, ticket, await clock.now())
-    except asyncio.CancelledError:  # somebody pressed Ctrl-C
-        with suppress(OperationalError):  # if Postgres is gone, the lease has to run out
-            if claimed := await claiming:  # even if that was in the middle of the claim
-                run_id, _, ticket = claimed
-                await put_back(connection, run_id, ticket, await clock.now())
         raise
+
+    await put_back(connection, run_id, ticket, await clock.now())
     return True
 
 
@@ -173,12 +179,7 @@ async def save(
     status: Status,
     saved: Callable[[UUID, int, Event], None],
 ) -> None:
-    saving = asyncio.create_task(append(connection, run_id, ticket, event, status))
-    try:
-        number = await asyncio.shield(saving)
-    except asyncio.CancelledError:
-        await saving  # Ctrl-C has to wait until this is saved
-        raise
+    number = await append(connection, run_id, ticket, event, status)
     saved(run_id, number, event)
 
 
