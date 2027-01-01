@@ -9,6 +9,7 @@ from latch.core.events import (
     Event,
     RunFinished,
     RunStarted,
+    RunStopped,
     from_json,
     to_json,
 )
@@ -20,6 +21,7 @@ EVENTS = [
     ActionPlanned(action_id="a2", tool="odd", arguments={"a": [1.5, None, {"b": True}]}),
     ActionSettled(action_id="a1", outcome="happened", result='He said "thanks" 💙\n'),
     RunFinished(answer=""),
+    RunStopped(reason="It wasn't finished"),
 ]
 
 

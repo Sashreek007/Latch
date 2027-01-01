@@ -2,15 +2,16 @@
 
 import asyncio
 from collections.abc import Awaitable, Callable, Mapping, Sequence
+from contextlib import suppress
 from dataclasses import dataclass
 from datetime import timedelta
 from uuid import UUID
 
-from psycopg import AsyncConnection
+from psycopg import AsyncConnection, OperationalError
 
-from latch.core.events import ActionPlanned, ActionSettled, Event, RunFinished
+from latch.core.events import ActionPlanned, ActionSettled, Event, RunFinished, RunStopped
 from latch.core.state import apply, fold
-from latch.core.steps import MODEL, Do, Finish, Plan, next_step
+from latch.core.steps import MODEL, Do, Finish, Plan, Stop, next_step
 from latch.models.scripted import ScriptedModel
 from latch.store.clock import Clock
 from latch.store.runs import LostLease, append, claim, history, put_back, renew
@@ -34,7 +35,10 @@ async def work(
     saved: Callable[[UUID, int, Event], None],
     failed: Callable[[UUID, Exception], None],
 ) -> None:
-    """Never ends by itself. Calls `saved` for each event, and `failed` when a run has an error."""
+    """Calls `saved` for each event, and `failed` when a run has an error.
+
+    Only ends with an OperationalError, when Postgres is gone.
+    """
     while True:
         if not await take_a_turn(connection, clock, lease, find_agent, saved, failed):
             await clock.sleep(LOOK_AGAIN)
@@ -65,7 +69,7 @@ async def take_a_turn(
             error = group.exceptions[0]  # a TaskGroup wraps every error, so take it out again
             if isinstance(error, LostLease):
                 return True  # the step was stopped, and the run is somebody else's problem now
-            # If the database is gone, this fails too, and the worker stops.
+            # If Postgres is gone, this fails too, and the worker has to connect again.
             await put_back(connection, run_id, ticket, await clock.now() + TRY_AGAIN)
             failed(run_id, error)
             return True
@@ -74,9 +78,10 @@ async def take_a_turn(
             saved(run_id, *done)
         await put_back(connection, run_id, ticket, await clock.now())
     except asyncio.CancelledError:  # somebody pressed Ctrl-C
-        if claimed := await claiming:  # even if that was in the middle of the claim
-            run_id, _, ticket = claimed
-            await put_back(connection, run_id, ticket, await clock.now())
+        with suppress(OperationalError):  # if Postgres is gone, the lease has to run out
+            if claimed := await claiming:  # even if that was in the middle of the claim
+                run_id, _, ticket = claimed
+                await put_back(connection, run_id, ticket, await clock.now())
         raise
     return True
 
@@ -96,7 +101,7 @@ async def keep_lease(
 async def step(
     connection: AsyncConnection, agent: Agent, run_id: UUID, ticket: int
 ) -> tuple[int, Event] | None:
-    """Does the next step, saves it and gives it back. None means that the run is done."""
+    """Does the next step, saves it and gives it back. None means there was nothing to do."""
     events = await history(connection, run_id)
     state = fold(events)
 
@@ -108,6 +113,8 @@ async def step(
             event = ActionSettled(action_id=action.action_id, outcome="happened", result=result)
         case Finish(answer):
             event = RunFinished(answer=answer)
+        case Stop(reason):
+            event = RunStopped(reason=reason)
         case None:
             return None
 

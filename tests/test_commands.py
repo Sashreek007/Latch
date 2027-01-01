@@ -13,22 +13,11 @@ from psycopg.conninfo import make_conninfo
 from typer.testing import CliRunner, Result
 
 from latch.cli.app import app
-from latch.core.events import RunStarted
+from latch.core.events import RunStarted, RunStopped
 from latch.store.clock import PostgresClock
 from latch.store.database import LOCAL
-from latch.store.runs import overview, start
-
-TASK = "Where is order 1042?"
-LINES = """\
-  1  run_started     'Where is order 1042?'
-  2  action_planned  model {}
-  3  action_settled  happened: '{"type":"use_tool","tool":"look_up_order","arguments":{"order":1042}}'
-  4  action_planned  look_up_order {'order': 1042}
-  5  action_settled  happened: 'One blue mug, delivered'
-  6  action_planned  model {}
-  7  action_settled  happened: '{"type":"answer","text":"Order 1042 is one blue mug, and it was delivered."}'
-  8  run_finished    'Order 1042 is one blue mug, and it was delivered.'
-""".splitlines()  # noqa: E501
+from latch.store.runs import append, overview, start
+from tests.helpers import LINES, TASK
 
 
 def latch(*words: str) -> Result:
@@ -76,6 +65,29 @@ def test_runs_lists_every_run() -> None:
         f"{second}  support       ready     at event 1",
         "1 of 2 done",
     ]
+
+
+async def test_shows_why_a_run_was_stopped(database: AsyncConnection) -> None:
+    now = await PostgresClock(database).now()
+    run_id = await start(database, RunStarted(agent="support", task=TASK), now)
+    stopped = RunStopped(reason="It wasn't finished after 50 steps")
+    await append(database, run_id, 0, stopped, "stopped")
+
+    runs = (await asyncio.to_thread(latch, "runs")).output
+    assert runs.splitlines() == [f"{run_id}  support       stopped   at event 2", "0 of 1 done"]
+    shown = (await asyncio.to_thread(latch, "show", str(run_id))).output
+    assert shown.splitlines()[1:] == ["  2  run_stopped     It wasn't finished after 50 steps"]
+
+
+@pytest.mark.parametrize("command", ["work", "runs"])
+def test_says_when_postgres_is_not_there(monkeypatch: pytest.MonkeyPatch, command: str) -> None:
+    monkeypatch.setenv("LATCH_DATABASE_URL", "postgresql://127.0.0.1:1/latch")
+
+    result = latch(command)
+
+    assert result.exit_code == 1
+    assert result.stderr.startswith("Can't use Postgres. Is it running?\n")
+    assert result.stdout == ""
 
 
 @pytest.mark.parametrize(("setting", "seconds"), [("", 30), ("0.5", 0.5), ("90", 90)])

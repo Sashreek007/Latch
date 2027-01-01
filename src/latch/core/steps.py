@@ -12,6 +12,8 @@ from latch.core.state import RunState
 # Asking the model is an action like any other. This is the name of its tool.
 MODEL = "model"
 
+MAX_STEPS = 50  # a run that needs more is probably going in circles
+
 
 class UseTool(BaseModel, frozen=True, extra="forbid", allow_inf_nan=False):
     """The model wants us to use a tool."""
@@ -53,17 +55,25 @@ class Finish:
     answer: str
 
 
-def next_step(state: RunState) -> Plan | Do | Finish | None:
-    """None means that the run is done."""
-    if state.status == "done":
+@dataclass(frozen=True)
+class Stop:
+    reason: str
+
+
+def next_step(state: RunState) -> Plan | Do | Finish | Stop | None:
+    """None means that there's nothing left to do."""
+    if state.status != "ready":
         return None
     if state.open_action is not None:
         return Do(state.open_action)
-    if state.last_tool != MODEL or state.last_result is None:
-        return Plan(MODEL, {})
 
-    match _reader.validate_json(state.last_result):
-        case UseTool(tool=tool, arguments=arguments):
-            return Plan(tool, arguments)
-        case Answer(text=text):
-            return Finish(text)
+    plan = Plan(MODEL, {})
+    if state.last_tool == MODEL and state.last_result is not None:
+        reply = _reader.validate_json(state.last_result)
+        if isinstance(reply, Answer):
+            return Finish(reply.text)
+        plan = Plan(reply.tool, reply.arguments)
+
+    if state.steps >= MAX_STEPS:
+        return Stop(f"It wasn't finished after {MAX_STEPS} steps")
+    return plan

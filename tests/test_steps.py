@@ -1,8 +1,17 @@
+from dataclasses import replace
+
 import pytest
 
-from latch.core.events import ActionPlanned, ActionSettled, Event, RunFinished, RunStarted
-from latch.core.state import fold
-from latch.core.steps import MODEL, Answer, Do, Finish, Plan, UseTool, next_step
+from latch.core.events import (
+    ActionPlanned,
+    ActionSettled,
+    Event,
+    RunFinished,
+    RunStarted,
+    RunStopped,
+)
+from latch.core.state import RunState, fold
+from latch.core.steps import MODEL, Answer, Do, Finish, Plan, Stop, UseTool, next_step
 
 STARTED = RunStarted(agent="support", task="My mug arrived broken")
 ASK = ActionPlanned(action_id="a1", tool=MODEL, arguments={})
@@ -47,5 +56,31 @@ def test_an_answer_finishes_the_run() -> None:
 
 def test_a_finished_run_has_nothing_left_to_do() -> None:
     state = fold([STARTED, *ended(ASK, ANSWER), RunFinished(answer="A new mug is on its way.")])
+
+    assert next_step(state) is None
+
+
+AFTER_THE_MODEL = RunState(last_tool=MODEL, last_result=WANTS_LOOK_UP)
+AFTER_THE_TOOL = RunState(last_tool="look_up_order", last_result="A blue mug")
+
+
+@pytest.mark.parametrize("before", [AFTER_THE_MODEL, AFTER_THE_TOOL], ids=["model", "tool"])
+def test_a_run_is_stopped_after_50_steps(before: RunState) -> None:
+    assert isinstance(next_step(replace(before, steps=49)), Plan)
+    assert next_step(replace(before, steps=50)) == Stop("It wasn't finished after 50 steps")
+    assert next_step(replace(before, steps=51)) == Stop("It wasn't finished after 50 steps")
+
+
+def test_the_last_step_still_counts() -> None:
+    answered = RunState(steps=50, last_tool=MODEL, last_result=ANSWER)
+    assert next_step(answered) == Finish("A new mug is on its way.")
+
+    # It's already planned, so we first have to know how it ends.
+    planned = replace(AFTER_THE_MODEL, steps=50, open_action=LOOK_UP)
+    assert next_step(planned) == Do(LOOK_UP)
+
+
+def test_a_stopped_run_has_nothing_left_to_do() -> None:
+    state = fold([STARTED, *ended(ASK, ANSWER), RunStopped(reason="It wasn't finished")])
 
     assert next_step(state) is None

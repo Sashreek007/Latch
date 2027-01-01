@@ -117,7 +117,7 @@ async def overview(connection: AsyncConnection, now: datetime) -> list[tuple[UUI
     cursor = await connection.execute(
         "SELECT id, agent, next_seq - 1,"
         " CASE"
-        "  WHEN status = 'done' THEN 'done'"
+        "  WHEN status <> 'ready' THEN status"
         "  WHEN lease_ends_at > %(now)s THEN 'borrowed'"
         "  WHEN wake_at > %(now)s THEN 'asleep'"
         "  ELSE 'ready'"
