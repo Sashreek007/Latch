@@ -7,6 +7,7 @@ from latch.core.events import (
     ActionPlanned,
     ActionSent,
     ActionSettled,
+    ActionUnsure,
     Event,
     RunFinished,
     RunStarted,
@@ -22,6 +23,7 @@ EVENTS = [
     ActionPlanned(action_id="a2", tool="odd", arguments={"a": [1.5, None, {"b": True}]}),
     ActionSent(action_id="a1"),
     ActionSettled(action_id="a1", outcome="happened", result='He said "thanks" 💙\n'),
+    ActionUnsure(action_id="a1", reason="TimeoutError()"),
     RunFinished(answer=""),
     RunStopped(reason="It wasn't finished"),
 ]
@@ -68,6 +70,7 @@ def test_odd_characters_are_replaced_in_arguments_too(odd: str) -> None:
     assert planned.tool == good
     assert planned.arguments == {good: [1, good, {good: [good]}]}
     assert from_json(to_json(planned)) == planned
+    assert ActionUnsure(action_id="a1", reason=bad).reason == good
 
 
 def test_cannot_be_changed() -> None:

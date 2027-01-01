@@ -10,10 +10,12 @@ from uuid import UUID
 
 from psycopg import AsyncConnection, OperationalError
 
+from latch.core.actions import DidNotHappen, Refused
 from latch.core.events import (
     ActionPlanned,
     ActionSent,
     ActionSettled,
+    ActionUnsure,
     Event,
     RunFinished,
     RunStopped,
@@ -125,19 +127,29 @@ async def step(
     match next_step(state):
         case Plan(tool, arguments):
             event = ActionPlanned(action_id=f"a{state.steps + 1}", tool=tool, arguments=arguments)
-        case Do(action, sent):
+        case Do(ActionPlanned(action_id=action_id) as action, status):
             try:
                 send = prepare(agent, action, events)
             except WrongRequest as problem:
-                if sent:  # somebody changed the tool after that, and it may have happened
+                if status != "planned":  # somebody changed the tool after it was sent
                     raise
-                outcome, result = "refused", str(problem)  # the model can try something else
+                outcome, result = "refused", str(problem)
             else:
-                if not sent:  # write it down first, so that a crash leaves a trace
-                    sending = ActionSent(action_id=action.action_id)
+                if status != "sent":  # write it down first, so that a crash leaves a trace
+                    sending = ActionSent(action_id=action_id)
                     await save(connection, run_id, ticket, sending, state.status, saved)
-                outcome, result = "happened", await send()
-            event = ActionSettled(action_id=action.action_id, outcome=outcome, result=result)
+                try:
+                    outcome, result = "happened", str(await send())
+                except DidNotHappen as no:
+                    outcome, result = "did_not_happen", str(no)
+                except Refused as no:
+                    outcome, result = "refused", str(no)
+                except Exception as error:  # a timeout, for example, so it may have happened
+                    unsure = ActionUnsure(action_id=action_id, reason=repr(error))
+                    await save(connection, run_id, ticket, unsure, state.status, saved)
+                    raise
+            # After a clear no, the model decides what to do next.
+            event = ActionSettled(action_id=action_id, outcome=outcome, result=result)
         case Finish(answer):
             event = RunFinished(answer=answer)
         case Stop(reason):

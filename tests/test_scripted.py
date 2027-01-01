@@ -33,6 +33,14 @@ async def test_a_new_one_carries_on_after_a_crash() -> None:
     assert await ScriptedModel([LOOK_UP, ANSWER]).ask(EVENTS) == ANSWER
 
 
+async def test_a_call_that_failed_was_no_answer() -> None:
+    refused = ActionSettled(action_id="a1", outcome="refused", result="Too many questions")
+    asked_again = ActionPlanned(action_id="a2", tool=MODEL, arguments={})
+
+    model = ScriptedModel([LOOK_UP, ANSWER])
+    assert await model.ask([STARTED, ASK, refused, asked_again]) == LOOK_UP
+
+
 async def test_the_same_question_gets_the_same_answer() -> None:
     model = ScriptedModel([LOOK_UP, ANSWER])
 

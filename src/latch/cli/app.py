@@ -18,6 +18,7 @@ from latch.core.events import (
     ActionPlanned,
     ActionSent,
     ActionSettled,
+    ActionUnsure,
     Event,
     RunFinished,
     RunStarted,
@@ -213,6 +214,8 @@ def describe(number: int, event: Event) -> str:
             text = ""
         case ActionSettled(outcome=outcome, result=result):
             text = f"{outcome}: {result!r}"
+        case ActionUnsure(reason=reason):
+            text = reason
         case RunFinished(answer=answer):
             text = f"{answer!r}"
         case RunStopped(reason=reason):

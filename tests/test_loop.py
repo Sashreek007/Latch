@@ -9,11 +9,14 @@ from psycopg import AsyncConnection, OperationalError
 from psycopg.pq import TransactionStatus
 
 from examples.support.tools import look_up_order
+from latch.core.actions import DidNotHappen, Refused
 from latch.core.events import (
     ActionPlanned,
     ActionSent,
     ActionSettled,
+    ActionUnsure,
     Event,
+    Outcome,
     RunFinished,
     RunStarted,
     RunStopped,
@@ -23,7 +26,7 @@ from latch.core.steps import MODEL, Answer, UseTool
 from latch.models.scripted import ScriptedModel
 from latch.store import runs
 from latch.store.runs import LEASE, claim, history, overview, start
-from latch.tools.tool import tool
+from latch.tools.tool import WrongRequest, tool
 from latch.worker.loop import Agent, take_a_turn, work
 from tests.helpers import NOON, PretendClock, after, another
 
@@ -178,14 +181,16 @@ async def test_a_wrong_request_goes_back_to_the_model(
 
 
 async def test_a_sent_action_is_never_called_refused(database: AsyncConnection) -> None:
-    only_planned, sent = [await start_at(database, events=saved) for saved in (5, 6)]
+    only_planned, sent, unsure = [await start_at(database, events=saved) for saved in (5, 6, 6)]
+    no_reply = ActionUnsure(action_id="a2", reason="TimeoutError()")
+    await runs.append(database, unsure, 0, no_reply, "ready")
     renamed = replace(new_agent(), tools=[replace(look_up_order, name="find_order")])
     failures: list[tuple[UUID, str]] = []
 
     def failed(run_id: UUID, error: Exception) -> None:
         failures.append((run_id, type(error).__name__))
 
-    for _ in range(2):
+    for _ in range(3):
         assert await take_a_turn(
             database, PretendClock(), LEASE, lambda name: renamed, ignore, failed
         )
@@ -195,7 +200,142 @@ async def test_a_sent_action_is_never_called_refused(database: AsyncConnection) 
     assert refused.outcome == "refused"
     # "Refused" would mean that nothing happened, and that isn't certain any more.
     assert await history(database, sent) == WHOLE_RUN[:6]
-    assert failures == [(sent, "WrongRequest")]
+    assert await history(database, unsure) == [*WHOLE_RUN[:6], no_reply]
+    assert sorted(failures) == sorted([(sent, "WrongRequest"), (unsure, "WrongRequest")])
+
+
+@pytest.mark.parametrize(
+    ("no", "outcome"),
+    [(Refused("Order 1042 is\x00 secret"), "refused"), (DidNotHappen("No line"), "did_not_happen")],
+    ids=["refused", "did not happen"],
+)
+async def test_the_model_is_told_after_a_clear_no(
+    database: AsyncConnection, no: Exception, outcome: Outcome
+) -> None:
+    used: list[int] = []
+    told: list[Event] = []
+
+    async def says_no_once(order: int) -> str:
+        used.append(order)
+        if len(used) == 1:
+            raise no
+        return await look_up_order(order)
+
+    class Model(ScriptedModel):
+        async def ask(self, events: Sequence[Event]) -> UseTool | Answer:
+            told.append(events[-2])  # the last event is the plan to ask the model
+            return await super().ask(events)
+
+    agent = replace(agent_with(says_no_once), model=Model([LOOK_UP, LOOK_UP, ANSWER]))
+    run_id = await start(database, STARTED, NOON)
+    await finish(database, PretendClock(), agent)  # the clock stands still, so nobody waited
+
+    settled = ActionSettled(action_id="a2", outcome=outcome, result=str(no).replace("\x00", "�"))
+    events = await history(database, run_id)
+    assert events[:7] == [*WHOLE_RUN[:6], settled]
+    assert told[1] == settled
+    assert events[-1] == WHOLE_RUN[-1]
+    assert used == [1042, 1042]
+
+
+@pytest.mark.parametrize("no", [Refused("Too many questions"), DidNotHappen("No line")])
+async def test_the_model_is_asked_again_after_a_clear_no(
+    database: AsyncConnection, no: Exception
+) -> None:
+    asked: list[int] = []
+
+    class Model(ScriptedModel):
+        async def ask(self, events: Sequence[Event]) -> UseTool | Answer:
+            asked.append(len(events))
+            if len(asked) in (1, 3):
+                raise no
+            return await super().ask(events)
+
+    run_id = await start(database, STARTED, NOON)
+    agent = replace(new_agent(), model=Model([LOOK_UP, ANSWER]))
+    await finish(database, PretendClock(), agent)
+
+    settled = [e for e in await history(database, run_id) if isinstance(e, ActionSettled)]
+    ends = [(event.action_id, event.outcome == "happened") for event in settled]
+    assert ends == [("a1", False), ("a2", True), ("a3", True), ("a4", False), ("a5", True)]
+    assert (await history(database, run_id))[-1] == WHOLE_RUN[-1]
+
+
+@pytest.mark.parametrize("breaks", ["model", "tool"])
+@pytest.mark.parametrize(
+    "error",
+    [
+        TimeoutError(),
+        OperationalError("The tool's own database is gone"),
+        WrongRequest("Only Latch says this before it sends something"),
+        ExceptionGroup("Two at once", [Refused("No"), ValueError()]),
+    ],
+    ids=lambda error: type(error).__name__,
+)
+async def test_any_other_error_makes_it_unsure(
+    database: AsyncConnection, error: Exception, breaks: str
+) -> None:
+    calls: list[str] = []
+    failures: list[Exception] = []
+
+    def call(what: str) -> None:
+        calls.append(what)
+        if what == breaks and calls.count(what) < 3:
+            raise error
+
+    async def breaks_twice(order: int) -> str:
+        call("tool")
+        return await look_up_order(order)
+
+    class Model(ScriptedModel):
+        async def ask(self, events: Sequence[Event]) -> UseTool | Answer:
+            call("model")
+            return await super().ask(events)
+
+    clock = PretendClock()
+    agent = replace(agent_with(breaks_twice), model=Model([LOOK_UP, ANSWER]))
+    run_id = await start(database, STARTED, NOON)
+
+    async def work_until_it_sleeps() -> None:
+        while await take_a_turn(
+            database, clock, LEASE, lambda name: agent, ignore, lambda _, e: failures.append(e)
+        ):
+            pass
+
+    planned = 2 if breaks == "model" else 5
+    action_id = "a1" if breaks == "model" else "a2"
+    sent, unsure = (
+        ActionSent(action_id=action_id),
+        ActionUnsure(action_id=action_id, reason=repr(error)),
+    )
+
+    await work_until_it_sleeps()
+    assert failures == [error]
+    assert await history(database, run_id) == [*WHOLE_RUN[:planned], sent, unsure]
+    cursor = await database.execute("SELECT status FROM actions WHERE action_id = %s", [action_id])
+    assert await cursor.fetchall() == [("unsure",)]
+
+    for _ in range(2):  # it's tried again each minute, and each try is saved
+        clock.advance(60)
+        await work_until_it_sleeps()
+    assert failures == [error] * 2
+    tries = [sent, unsure, sent, unsure]
+    assert await history(database, run_id) == [*WHOLE_RUN[:planned], *tries, *WHOLE_RUN[planned:]]
+
+
+async def test_a_tool_that_returns_nothing_still_happened(database: AsyncConnection) -> None:
+    used: list[int] = []
+
+    async def forgets_to_return(order: int) -> None:
+        used.append(order)
+
+    agent = agent_with(forgets_to_return)  # pyright: ignore[reportArgumentType]
+    run_id = await start(database, STARTED, NOON)
+    await finish(database, PretendClock(), agent)
+
+    settled = ActionSettled(action_id="a2", outcome="happened", result="None")
+    assert await history(database, run_id) == [*WHOLE_RUN[:6], settled, *WHOLE_RUN[7:]]
+    assert used == [1042]
 
 
 def test_two_tools_cant_have_the_same_name() -> None:
@@ -427,7 +567,12 @@ async def test_a_run_with_an_error_sleeps_for_a_minute(
 
     agents["bad"] = new_agent()  # somebody repaired it
     await work_until(seconds=121)
-    assert (await history(database, bad))[1:] == WHOLE_RUN[1:]
+    events = await history(database, bad)
+    unsure = [event for event in events if isinstance(event, ActionUnsure)]
+    assert len(unsure) == (0 if problem is LookupError else 2)  # without an agent, nothing is sent
+    assert [e for e in events[1:] if not isinstance(e, ActionSent | ActionUnsure)] == [
+        e for e in WHOLE_RUN[1:] if not isinstance(e, ActionSent)
+    ]
 
 
 async def test_stops_when_the_database_is_gone(database: AsyncConnection) -> None:

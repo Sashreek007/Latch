@@ -5,6 +5,7 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, Field, TypeAdapter
 
+from latch.core.actions import ActionStatus
 from latch.core.events import ActionPlanned, Arguments, Text
 from latch.core.state import RunState
 
@@ -47,7 +48,7 @@ class Do:
     """Do the action that was planned."""
 
     action: ActionPlanned
-    sent: bool  # a worker has already sent it, and nobody knows how that ended
+    status: ActionStatus  # if it's sent or unsure, it may have happened already
 
 
 @dataclass(frozen=True)
@@ -65,10 +66,11 @@ def next_step(state: RunState) -> Plan | Do | Finish | Stop | None:
     if state.status != "ready":
         return None
     if state.open_action is not None:
-        return Do(state.open_action, state.sent)
+        return Do(state.open_action, state.action_status)
 
     plan = Plan(MODEL, {})
-    if state.last_tool == MODEL and state.last_result is not None:
+    answered = state.last_tool == MODEL and state.last_outcome == "happened"
+    if answered and state.last_result is not None:
         reply = _reader.validate_json(state.last_result)
         if isinstance(reply, Answer):
             return Finish(reply.text)

@@ -6,7 +6,13 @@ from psycopg import AsyncConnection
 from psycopg.errors import UniqueViolation
 
 from latch.core.actions import MOVES, WrongMove
-from latch.core.events import ActionPlanned, ActionSent, ActionSettled, RunStarted
+from latch.core.events import (
+    ActionPlanned,
+    ActionSent,
+    ActionSettled,
+    ActionUnsure,
+    RunStarted,
+)
 from latch.store.actions import move
 from latch.store.runs import append, history, start
 from tests.helpers import NOON
@@ -67,6 +73,11 @@ async def test_each_event_keeps_its_action_up_to_date(database: AsyncConnection)
 
     await append(database, run_id, 0, ASK, "ready")
     assert await actions(database, run_id) == [("a1", "model", "planned")]
+    await append(database, run_id, 0, SENT, "ready")
+    assert await actions(database, run_id) == [("a1", "model", "sent")]
+    unsure = ActionUnsure(action_id="a1", reason="TimeoutError()")
+    await append(database, run_id, 0, unsure, "ready")
+    assert await actions(database, run_id) == [("a1", "model", "unsure")]
     await append(database, run_id, 0, SENT, "ready")
     assert await actions(database, run_id) == [("a1", "model", "sent")]
     await append(database, run_id, 0, ASKED, "ready")

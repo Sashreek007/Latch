@@ -13,7 +13,13 @@ from psycopg.conninfo import make_conninfo
 from typer.testing import CliRunner, Result
 
 from latch.cli.app import app
-from latch.core.events import RunStarted, RunStopped
+from latch.core.events import (
+    ActionPlanned,
+    ActionSent,
+    ActionUnsure,
+    RunStarted,
+    RunStopped,
+)
 from latch.store.clock import PostgresClock
 from latch.store.database import LOCAL
 from latch.store.runs import append, overview, start
@@ -77,6 +83,20 @@ async def test_shows_why_a_run_was_stopped(database: AsyncConnection) -> None:
     assert runs.splitlines() == [f"{run_id}  support       stopped   at event 2", "0 of 1 done"]
     shown = (await asyncio.to_thread(latch, "show", str(run_id))).output
     assert shown.splitlines()[1:] == ["  2  run_stopped     It wasn't finished after 50 steps"]
+
+
+async def test_shows_why_an_action_is_unsure(database: AsyncConnection) -> None:
+    now = await PostgresClock(database).now()
+    run_id = await start(database, RunStarted(agent="support", task=TASK), now)
+    for event in (
+        ActionPlanned(action_id="a1", tool="model", arguments={}),
+        ActionSent(action_id="a1"),
+        ActionUnsure(action_id="a1", reason="TimeoutError()"),
+    ):
+        await append(database, run_id, 0, event, "ready")
+
+    shown = (await asyncio.to_thread(latch, "show", str(run_id))).output
+    assert shown.splitlines() == [*LINES[:3], "  4  action_unsure   TimeoutError()"]
 
 
 @pytest.mark.parametrize("command", ["work", "runs"])

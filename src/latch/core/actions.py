@@ -1,4 +1,4 @@
-"""Where an action can be, and where it can go from there."""
+"""Where an action can be, where it can go from there, and how a tool says no."""
 
 from typing import Literal
 
@@ -10,6 +10,14 @@ MOVES: dict[ActionStatus, list[ActionStatus]] = {
     "unsure": ["settled", "sent"],  # somebody found out, or it's safe to send it again
     "settled": [],  # this is the end
 }
+
+
+class DidNotHappen(Exception):
+    """A tool raises this if it's certain that nothing was done. The model reads the message."""
+
+
+class Refused(Exception):
+    """A tool raises this if the service clearly said no. The model reads the message."""
 
 
 class WrongMove(Exception):
