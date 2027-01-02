@@ -1,6 +1,12 @@
 """The mug shop's agents. Their models only follow a script, so they always do the same."""
 
-from examples.support.tools import add_note, look_up_order, refund, ship_replacement
+from examples.support.tools import (
+    add_note,
+    look_up_order,
+    refund,
+    send_email,
+    ship_replacement,
+)
 from latch.core.steps import Answer, UseTool
 from latch.models.scripted import ScriptedModel
 from latch.worker.loop import Agent
@@ -51,4 +57,16 @@ replacements = Agent(
         wait=1,
     ),
     tools=[ship_replacement],
+)
+
+emails = Agent(
+    name="emails",
+    model=ScriptedModel(
+        [
+            UseTool(tool="send_email", arguments={"order": 1042, "text": "Sorry for the mug!"}),
+            Answer(text="I wrote to the customer."),
+        ],
+        wait=1,
+    ),
+    tools=[send_email],
 )

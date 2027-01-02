@@ -7,6 +7,7 @@ from concurrent.futures import ThreadPoolExecutor
 import httpx
 import pytest
 
+from examples.services.emails import Emails
 from examples.services.payments import Payments
 from examples.services.warehouse import Warehouse
 from tests.helpers import running
@@ -120,3 +121,19 @@ def test_a_slow_request_arrives_when_nobody_waits_any_more(warehouse: httpx.Clie
             break
         time.sleep(0.02)
     assert [parcel["reference"] for parcel in warehouse.get("/").json()] == ["b", "a"]
+
+
+def test_the_email_service_sends_every_email_it_gets() -> None:
+    with running(Emails(port=0)) as emails:
+        for order in (1043, 1042, 1042):
+            assert emails.post("/emails", json={"order": order, "text": "Hi"}).status_code == 200
+        no = emails.post("/emails", json={"order": 1044, "text": "Hi"})
+        assert (no.status_code, no.json()["error"]) == (
+            422,
+            "Nobody knows the customer's address for order 1044",
+        )
+        assert emails.get("/").json() == [
+            {"id": "e1", "order": 1043, "text": "Hi"},
+            {"id": "e2", "order": 1042, "text": "Hi"},
+            {"id": "e3", "order": 1042, "text": "Hi"},
+        ]
