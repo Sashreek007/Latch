@@ -1,4 +1,4 @@
-"""The five promises, as code that says what's broken in a story.
+"""The five promises and two more checks, as code that says what's broken in a story.
 
 Nobody is simply believed. Latch's log is compared with what the service has written down itself.
 """
@@ -7,7 +7,7 @@ from collections.abc import Callable, Iterator
 from itertools import pairwise
 
 from crashlab.case import Story, payments_in_the_log
-from latch.core.events import PersonDecided
+from latch.core.events import ActionSent, PersonDecided, RunCancelled
 from latch.core.fingerprint import fingerprint
 from latch.core.money import in_dollars
 from latch.core.rebuild import Tables
@@ -24,7 +24,8 @@ def no_silent_repeats(story: Story) -> Iterator[str]:
 def no_silent_losses(story: Story) -> Iterator[str]:
     """Each run comes to an end, and the log is right about what happened."""
     state = fold(story.events)
-    if state.status != "done":  # in the lab there's a person, and they help every run that waits
+    # In the lab there's a person, and they help every run that waits.
+    if state.status not in ("done", "cancelled"):
         yield f"The run never came to an end, it's {state.status}"
     for error in story.errors:
         yield f"Latch couldn't save what went wrong: {error!r}"
@@ -77,6 +78,26 @@ def nothing_risky_without_a_yes(story: Story) -> Iterator[str]:
             yield f"Nobody said yes to ${in_dollars(payment.amount)}"
 
 
+def a_cancel_counts(story: Story) -> Iterator[str]:
+    """After it, nothing new is sent. And the run ends, but not before it's clear what was paid."""
+    sent: set[str] = set()
+    cancelled = False
+    for number, event in enumerate(story.events, start=1):
+        if isinstance(event, PersonDecided) and event.decision == "cancel":
+            cancelled = True
+        if isinstance(event, ActionSent):
+            if cancelled and event.action_id not in sent:
+                yield f"Event {number} sends something new after the cancel"
+            sent.add(event.action_id)
+        if isinstance(event, RunCancelled) and number < len(story.events):
+            yield f"The run was over after event {number}, and then it went on"
+    status = fold(story.events).status
+    if (status == "cancelled") != cancelled:
+        yield f"A person {'cancelled' if cancelled else 'never cancelled'}, and the run is {status}"
+    if status == "cancelled" and "open" in payments_in_the_log(story.events):
+        yield "The run was cancelled, and the log doesn't say if the payment happened"
+
+
 def tables_fit(story: Story) -> Iterator[str]:
     """Not one of the five, but it notices what they can't, like money that's held forever."""
     yield from story.differences
@@ -88,6 +109,7 @@ PROMISES: dict[str, Callable[[Story], Iterator[str]]] = {
     "3, one owner": one_owner,
     "4, never over budget": never_over_budget,
     "5, nothing risky without a yes": nothing_risky_without_a_yes,
+    "a cancel counts": a_cancel_counts,
     "the tables fit the events": tables_fit,
 }
 

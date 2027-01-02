@@ -1,4 +1,5 @@
 import asyncio
+import os
 import signal
 import subprocess
 import sys
@@ -28,6 +29,7 @@ from latch.core.events import (
 )
 from latch.core.money import usd
 from latch.core.state import apply, fold
+from latch.store import runs
 from latch.store.budgets import share
 from latch.store.clock import PostgresClock
 from latch.store.database import LOCAL
@@ -49,7 +51,8 @@ def work(lines: int) -> list[str]:
     command = [Path(sys.executable).parent / "latch", "work"]
     with subprocess.Popen(command, stdout=subprocess.PIPE, text=True) as worker:
         assert worker.stdout is not None
-        hello = f"Worker {worker.pid}. Until Ctrl-C, it works on the runs of: support, "
+        name = os.environ.get("LATCH_WORKER") or worker.pid
+        hello = f"Worker {name}. Until Ctrl-C, it works on the runs of: support, "
         assert worker.stdout.readline().startswith(hello)
         printed = [worker.stdout.readline().rstrip() for _ in range(lines)]
         worker.send_signal(signal.SIGINT)
@@ -164,8 +167,8 @@ def test_runs_lists_every_run() -> None:
     second = latch("start", "support", TASK).output.strip()
 
     assert latch("runs").output.splitlines() == [
-        f"{first}  support       done      at event 11",
-        f"{second}  support       ready     at event 1",
+        f"{first}  support       done       at event 11",
+        f"{second}  support       ready      at event 1",
         "1 of 2 done",
     ]
 
@@ -177,7 +180,7 @@ async def test_shows_why_a_run_was_stopped(database: AsyncConnection) -> None:
     await append(database, run_id, 0, stopped, "stopped")
 
     runs = (await asyncio.to_thread(latch, "runs")).output
-    assert runs.splitlines() == [f"{run_id}  support       stopped   at event 2", "0 of 1 done"]
+    assert runs.splitlines() == [f"{run_id}  support       stopped    at event 2", "0 of 1 done"]
     shown = (await asyncio.to_thread(latch, "show", str(run_id))).output
     assert shown.splitlines()[1:] == ["  2  run_stopped     It wasn't finished after 50 steps"]
 
@@ -243,7 +246,7 @@ async def test_says_how_to_give_a_run_more_money(database: AsyncConnection) -> N
     problem = "All runs share this money. Use: latch budget model DOLLARS\n"
     assert (wrong.exit_code, wrong.stderr) == (1, problem)
     more = await asyncio.to_thread(latch, "continue", str(mine), "--add", "0.50")
-    assert more.output == "  3  person_decided  go_on with $0.50 more for model\n"
+    assert more.output == "  3  person_decided  go_on with $0.50 more for model, by terminal\n"
 
 
 def test_a_run_that_got_more_money_is_finished(database: AsyncConnection) -> None:
@@ -272,7 +275,7 @@ async def test_a_person_can_answer(
     run_id = str(await add_run(database, *EMAIL, NOBODY_KNOWS))
     saved = (await asyncio.to_thread(latch, "answer", run_id, "a1", word)).output.splitlines()
     assert saved == [
-        f"  6  person_decided  {outcome} a1",
+        f"  6  person_decided  {outcome} a1, by terminal",
         f"  7  action_settled  {outcome}: {f'A person looked, and {looked}'!r}",
     ]
     assert (await asyncio.to_thread(latch, "show", run_id)).output.splitlines()[5:] == saved
@@ -310,10 +313,10 @@ async def test_a_person_can_approve_or_refuse(database: AsyncConnection) -> None
         assert (wrong.exit_code, wrong.stderr) == (1, problem)
 
     saved = (await asyncio.to_thread(latch, "approve", str(yes), "a1")).output
-    assert saved == "  4  person_decided  approved a1\n"
+    assert saved == "  4  person_decided  approved a1, by terminal\n"
     saved = (await asyncio.to_thread(latch, "refuse", str(no), "a1")).output
     assert saved.splitlines() == [
-        "  4  person_decided  refused a1",
+        "  4  person_decided  refused a1, by terminal",
         "  5  action_settled  refused: 'A person looked at it and said no. Nothing was sent.'",
     ]
     for word in ("approve", "refuse"):  # somebody else was faster
@@ -322,10 +325,46 @@ async def test_a_person_can_approve_or_refuse(database: AsyncConnection) -> None
         assert (again.exit_code, again.stderr) == (1, problem)
 
 
+async def test_a_person_can_cancel(database: AsyncConnection) -> None:
+    waits = str(await add_run(database, REFUND, NEEDS_YES, agent="refunds"))
+    saved = (await asyncio.to_thread(latch, "cancel", waits)).output
+    assert saved.splitlines() == [
+        "  4  person_decided  cancel, by terminal",
+        "  5  action_settled  refused: 'The run was cancelled. Nothing was sent.'",
+        "  6  run_cancelled",
+    ]
+    assert (await asyncio.to_thread(latch, "show", waits)).output.endswith(saved)
+    again = await asyncio.to_thread(latch, "cancel", waits)
+    problem = "It's too late to cancel this run. It's cancelled.\n"
+    assert (again.exit_code, again.stderr) == (1, problem)
+    assert (await asyncio.to_thread(latch, "runs")).output.splitlines() == [
+        f"{waits}  refunds       cancelled  at event 6",
+        "0 of 1 done",
+    ]
+
+    unsure = str(await add_run(database, *EMAIL))
+    assert (await asyncio.to_thread(latch, "cancel", unsure)).output.splitlines() == [
+        "  5  person_decided  cancel, by terminal",
+        "Something was already sent. The run ends when it's clear if that happened.",
+    ]
+
+
+async def test_says_when_a_run_is_busy(
+    database: AsyncConnection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run_id = str(await add_run(database))
+    monkeypatch.setattr(runs, "PATIENCE", timedelta(seconds=0.1))
+    async with database.transaction():
+        await database.execute("SELECT FROM runs FOR UPDATE")  # like a worker with a local tool
+        busy = await asyncio.to_thread(latch, "cancel", run_id)
+    problem = "A worker is writing something in this run right now. Try again.\n"
+    assert (busy.exit_code, busy.stderr) == (1, problem)
+
+
 async def test_a_person_can_let_a_run_go_on(database: AsyncConnection) -> None:
     run_id = str(await add_run(database, CIRCLES))
     saved = (await asyncio.to_thread(latch, "continue", run_id)).output
-    assert saved == "  3  person_decided  go_on\n"
+    assert saved == "  3  person_decided  go_on, by terminal\n"
     assert (await asyncio.to_thread(latch, "show", run_id)).output.endswith(saved)
 
     again = await asyncio.to_thread(latch, "continue", run_id)
@@ -480,6 +519,21 @@ async def test_a_worker_only_takes_runs_of_its_own_agents(database: AsyncConnect
     assert sorted(await overview(database, await clock.now())) == sorted(
         [(other, "helper", 1, "ready"), (mine, "support", 11, "done")]
     )
+
+
+@pytest.mark.parametrize("name", ["kitchen", ""])
+async def test_a_worker_can_have_a_name(
+    database: AsyncConnection, monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    now = await PostgresClock(database).now()
+    await start(database, RunStarted(agent="support", task=TASK), now)
+    monkeypatch.setenv("LATCH_WORKER", name)
+
+    work(10)
+
+    cursor = await database.execute("SELECT DISTINCT worker FROM events WHERE seq > 1")
+    [(saved,)] = await cursor.fetchall()
+    assert saved == name or (name == "" and saved.isdigit())
 
 
 @pytest.mark.tables_by_hand

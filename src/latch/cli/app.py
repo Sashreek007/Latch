@@ -15,6 +15,7 @@ import typer
 from psycopg import OperationalError
 from psycopg.errors import UndefinedColumn, UndefinedTable
 
+from latch.core.cancel import cancel
 from latch.core.events import (
     ActionPlanned,
     ActionSent,
@@ -23,6 +24,7 @@ from latch.core.events import (
     Event,
     Hold,
     PersonDecided,
+    RunCancelled,
     RunFinished,
     RunStarted,
     RunStopped,
@@ -45,7 +47,7 @@ from latch.store.check import check
 from latch.store.clock import PostgresClock
 from latch.store.database import connect, connect_again
 from latch.store.migrate import migrate, new_files
-from latch.store.runs import LEASE, decide, history, overview, start
+from latch.store.runs import LEASE, Busy, decide, history, overview, start
 from latch.worker.loop import Agent, work
 
 STUCK = ("waiting", "stopped")  # these runs need a person
@@ -120,6 +122,7 @@ def start_a_worker() -> None:
         typer.echo("\nFinishing this step first. Press Ctrl-C again to stop at once.", err=True)
 
     lease = read_lease()
+    name = os.environ.get("LATCH_WORKER") or str(os.getpid())  # only for people who read the log
     agents = load_agents()  # stops here if they can't be loaded
 
     async def command() -> None:
@@ -128,12 +131,14 @@ def start_a_worker() -> None:
                 fail(MIGRATE)
         connection = await connect(lease)
         known = ", ".join(agents)
-        typer.echo(f"Worker {os.getpid()}. Until Ctrl-C, it works on the runs of: {known}")
+        typer.echo(f"Worker {name}. Until Ctrl-C, it works on the runs of: {known}")
         while True:
             try:
                 async with connection:
                     clock = PostgresClock(connection)
-                    return await work(connection, clock, lease, agents, saved, failed, stopping)
+                    return await work(
+                        connection, clock, lease, agents, saved, failed, stopping, name
+                    )
             except OperationalError as error:
                 reason = str(error).partition("\n")[0]
                 typer.echo(f"Lost Postgres, trying again every second. {reason}", err=True)
@@ -155,7 +160,7 @@ def list_runs() -> None:
         async with await connect() as connection:
             runs = await overview(connection, await PostgresClock(connection).now())
         for run_id, agent, events, place in runs:
-            typer.echo(f"{run_id}  {agent:12}  {place:8}  at event {events}")
+            typer.echo(f"{run_id}  {agent:12}  {place:9}  at event {events}")
         done = sum(place == "done" for *_, place in runs)
         typer.echo(f"{done} of {len(runs)} done")
 
@@ -269,18 +274,31 @@ def continue_a_run(
     help_a_run(run_id, lambda state: go_on(state, more))
 
 
-def help_a_run(run_id: UUID, choose: Callable[[RunState], Sequence[Event]]) -> None:
+@app.command("cancel")
+def cancel_a_run(run_id: UUID) -> None:
+    """End a run that nobody wants any more. What it has already sent can't be taken back."""
+    saved = help_a_run(run_id, cancel)
+    if not isinstance(saved[-1], RunCancelled):
+        typer.echo("Something was already sent. The run ends when it's clear if that happened.")
+
+
+def help_a_run(run_id: UUID, choose: Callable[[RunState], Sequence[Event]]) -> list[Event]:
+    """Saves what a person has decided, and prints it."""
+    events: list[Event] = []
+
     async def command() -> None:
         async with await connect() as connection:
             now = await PostgresClock(connection).now()
             try:
-                saved = await decide(connection, run_id, now, choose)
-            except (LookupError, NoQuestion) as error:
+                saved = await decide(connection, run_id, now, choose, by="terminal")
+            except (LookupError, NoQuestion, Busy) as error:
                 fail(str(error))
         for number, event in saved:
             typer.echo(describe(number, event))
+            events.append(event)
 
     run(command())
+    return events
 
 
 @app.command("show")
@@ -383,10 +401,14 @@ def describe(number: int, event: Event) -> str:
             text = reason
         case RunWaiting(reason=reason) | RunStopped(reason=reason):
             text = reason
-        case PersonDecided(budget=str(budget), added=int(added)):
-            text = f"go_on with ${in_dollars(Money(added))} more for {budget}"
-        case PersonDecided(decision=decision, action_id=action_id):
+        case PersonDecided(decision=decision, action_id=action_id, added=added, by=by):
             text = f"{decision} {action_id}" if action_id else decision
+            if added is not None:
+                text += f" with ${in_dollars(added)} more for {event.budget}"
+            if by is not None:
+                text += f", by {by}"
         case RunFinished(answer=answer):
             text = f"{answer!r}"
+        case RunCancelled():
+            text = ""
     return f"{number:3}  {event.type:14}  {text}".rstrip()

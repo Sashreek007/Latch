@@ -130,14 +130,15 @@ class RunWaiting(BaseModel, frozen=True, extra="forbid"):
 
 
 class PersonDecided(BaseModel, frozen=True, extra="forbid"):
-    """A person has helped, so the run can go on."""
+    """A person has helped, so the run can go on. Or nobody wants it any more."""
 
     type: Literal["person_decided"] = "person_decided"
-    decision: Literal["happened", "did_not_happen", "go_on", "approved", "refused"]
+    decision: Literal["happened", "did_not_happen", "go_on", "approved", "refused", "cancel"]
     action_id: str | None = None  # the action that it's about, if it's about one
     fingerprint: str | None = None  # the yes only counts for exactly this
     budget: str | None = None  # the run may spend more from this one
     added: Money | None = None  # so much more
+    by: Text | None = None  # who it was, or None for the decisions from before
 
 
 class RunFinished(BaseModel, frozen=True, extra="forbid"):
@@ -152,6 +153,12 @@ class RunStopped(BaseModel, frozen=True, extra="forbid"):
     reason: str
 
 
+class RunCancelled(BaseModel, frozen=True, extra="forbid"):
+    """A person didn't want the run any more. All its actions are settled."""
+
+    type: Literal["run_cancelled"] = "run_cancelled"
+
+
 # One of these. A new kind of event has to be added here too.
 Event = (
     RunStarted
@@ -164,6 +171,7 @@ Event = (
     | PersonDecided
     | RunFinished
     | RunStopped
+    | RunCancelled
 )
 
 # Looks at `type` first, to know which kind of event to make.

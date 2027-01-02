@@ -16,6 +16,7 @@ from latch.core.events import (
     ActionUnsure,
     Event,
     PersonDecided,
+    RunCancelled,
     RunFinished,
     RunStarted,
     RunStopped,
@@ -84,7 +85,7 @@ class Tables:
             case PersonDecided(budget=budget, added=added):
                 if budget in self.budgets and added is not None:
                     self.budgets[budget].change(most=added)
-            case RunFinished() | RunStopped() | TryFailed() | RunWaiting():
+            case RunFinished() | RunStopped() | RunCancelled() | TryFailed() | RunWaiting():
                 pass
 
     def move(self, action_id: str, status: ActionStatus) -> None:

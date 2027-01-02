@@ -13,13 +13,21 @@ from crashlab.promises import PROMISES, broken
 from crashlab.recipe import FATES, KINDS, Case, Fate
 from crashlab.services import Payment, Service, tool_of_kind
 from crashlab.trouble import Trouble
-from latch.core.events import ActionSettled, PersonDecided, RunFinished, RunWaiting
+from latch.core.events import (
+    ActionSent,
+    ActionSettled,
+    Event,
+    PersonDecided,
+    RunCancelled,
+    RunFinished,
+    RunWaiting,
+)
 from latch.core.fingerprint import fingerprint
 from latch.core.money import usd
 from latch.core.settle import Kind
 from tests.helpers import another
 
-ONE, TWO, THREE, FOUR, FIVE, TABLES = PROMISES
+ONE, TWO, THREE, FOUR, FIVE, CANCEL, TABLES = PROMISES
 
 
 @pytest.fixture
@@ -42,7 +50,8 @@ async def good(workers: tuple[AsyncConnection, ...]) -> Story:
 async def test_latch_keeps_all_of_them(
     workers: tuple[AsyncConnection, ...], kind: Kind, fate: Fate
 ) -> None:
-    for case in (Case(kind, fate), Case(kind, fate, crashes=(13,)), Case(kind, fate, freeze=14)):
+    troubled = (Case(kind, fate, crashes=(13,)), Case(kind, fate, freeze=14))
+    for case in (Case(kind, fate), *troubled, Case(kind, fate, cancel=14)):
         assert broken(await Play(case, *workers).play()) == {}, case
 
 
@@ -131,6 +140,40 @@ def test_a_yes_is_for_one_amount(good: Story) -> None:
     assert broken(decided("approved", "8")) == {}
     assert list(broken(decided("approved", "7"))) == [FIVE]
     assert list(broken(decided("refused", "8"))) == [FIVE]
+
+
+def test_after_a_cancel_nothing_new_is_sent(good: Story) -> None:
+    wish, end = PersonDecided(decision="cancel"), RunCancelled()
+    sent = [n for n, event in enumerate(good.events) if isinstance(event, ActionSent)]
+
+    def told(*events: Event) -> dict[str, list[str]]:
+        return broken(replace(good, events=events, tickets=[1] * len(events)))
+
+    first, again, question = sent[1:]  # the payment was sent twice, and then the model was asked
+    assert told(*good.events[:again], wish, *good.events[again : question - 1], end) == {}
+    late = told(*good.events[:question], wish, *good.events[question:-1], end)
+    assert late == {CANCEL: [f"Event {question + 2} sends something new after the cancel"]}
+    found = told(*good.events[: first + 1], wish, end)
+    assert found == {
+        CANCEL: ["The run was cancelled, and the log doesn't say if the payment happened"]
+    }
+
+
+def test_nothing_comes_after_the_end(good: Story) -> None:
+    wish, end = PersonDecided(decision="cancel"), RunCancelled()
+    paid = next(n for n, event in enumerate(good.events) if event.type == "action_unsure")
+    events = [*good.events[:paid], wish, end, *good.events[paid : paid + 3], end]
+    found = broken(replace(good, events=events, tickets=[1] * len(events)))
+    assert found == {CANCEL: [f"The run was over after event {paid + 2}, and then it went on"]}
+
+
+def test_only_a_cancelled_run_ends_as_cancelled(good: Story) -> None:
+    wish = PersonDecided(decision="cancel")
+    tickets = [1] * (len(good.events) + 1)
+    ignored = replace(good, events=[*good.events[:-1], wish, good.events[-1]], tickets=tickets)
+    assert broken(ignored) == {CANCEL: ["A person cancelled, and the run is done"]}
+    nobody = replace(good, events=[*good.events[:-1], RunCancelled()])
+    assert broken(nobody) == {CANCEL: ["A person never cancelled, and the run is cancelled"]}
 
 
 def test_tells_what_latch_check_has_found(good: Story) -> None:

@@ -5,16 +5,22 @@ from datetime import datetime, timedelta
 from uuid import UUID, uuid4
 
 from psycopg import AsyncConnection
+from psycopg.errors import LockNotAvailable
 
-from latch.core.events import Event, RunStarted, from_json, to_json
+from latch.core.events import Event, PersonDecided, RunStarted, from_json, to_json
 from latch.core.state import RunState, Status, apply, fold
 from latch.store import actions, budgets
 
 LEASE = timedelta(seconds=30)  # how long a worker borrows a run, if nobody says otherwise
+PATIENCE = timedelta(seconds=5)  # how long a person waits for a worker that's just saving something
 
 
 class LostLease(Exception):
     """Another worker has taken the run."""
+
+
+class Busy(Exception):
+    """A worker is writing something in this run, and it takes longer than a person should wait."""
 
 
 async def start(connection: AsyncConnection, started: RunStarted, now: datetime) -> UUID:
@@ -42,17 +48,19 @@ async def append(
         # Anyone else who wants a number for this run waits here until we're done.
         cursor = await connection.execute(
             "UPDATE runs SET next_seq = next_seq + 1, status = %s WHERE id = %s AND ticket = %s"
-            " RETURNING next_seq - 1",
+            " RETURNING next_seq - 1, worker",
             [status, run_id, ticket],
         )
         row = await cursor.fetchone()
         if row is None:
             raise LostLease(f"Ticket {ticket} for run {run_id} is too old")
-        seq: int = row[0]
+        seq, worker = row
+        if isinstance(event, PersonDecided):  # a cancel can come while a worker has the run
+            worker = None
         await actions.update(connection, run_id, event)
         await connection.execute(
-            "INSERT INTO events (run_id, seq, data, ticket) VALUES (%s, %s, %s, %s)",
-            [run_id, seq, to_json(event), ticket],
+            "INSERT INTO events (run_id, seq, data, ticket, worker) VALUES (%s, %s, %s, %s, %s)",
+            [run_id, seq, to_json(event), ticket, worker],
         )
     return seq
 
@@ -73,15 +81,18 @@ async def claim(
     now: datetime,
     lease: timedelta = LEASE,
     agents: Collection[str] | None = None,
+    worker: str | None = None,
 ) -> tuple[UUID, str, int] | None:
     """Borrows the run that has waited longest. Returns its id, its agent and a ticket.
 
-    With a list of agents, it only takes a run of one of them.
+    With a list of agents, it only takes a run of one of them. The worker's name is saved with
+    everything that happens in the run until somebody else has it.
 
     Two workers that ask at the same moment never get the same run. None means no run is ready.
     """
     cursor = await connection.execute(
-        "UPDATE runs SET lease_ends_at = %(now)s + %(lease)s, ticket = ticket + 1"
+        "UPDATE runs SET lease_ends_at = %(now)s + %(lease)s, ticket = ticket + 1,"
+        " worker = %(worker)s, heard_at = %(now)s"
         " WHERE id = ("
         "  SELECT id FROM runs"
         "  WHERE status = 'ready'"  # there's something to do
@@ -92,7 +103,12 @@ async def claim(
         "  FOR UPDATE SKIP LOCKED"  # don't wait for a run that someone is taking right now
         " )"
         " RETURNING id, agent, ticket",
-        {"now": now, "lease": lease, "agents": None if agents is None else list(agents)},
+        {
+            "now": now,
+            "lease": lease,
+            "agents": None if agents is None else list(agents),
+            "worker": worker,
+        },
     )
     return await cursor.fetchone()
 
@@ -102,8 +118,8 @@ async def renew(
 ) -> None:
     """Borrows the run for longer, because its worker is still busy."""
     cursor = await connection.execute(
-        "UPDATE runs SET lease_ends_at = %s + %s WHERE id = %s AND ticket = %s",
-        [now, lease, run_id, ticket],
+        "UPDATE runs SET lease_ends_at = %s + %s, heard_at = %s WHERE id = %s AND ticket = %s",
+        [now, lease, now, run_id, ticket],
     )
     if cursor.rowcount == 0:
         raise LostLease(f"Ticket {ticket} for run {run_id} is too old")
@@ -127,7 +143,8 @@ async def put_back(
     first. Does nothing if another worker has the run.
     """
     await connection.execute(
-        "UPDATE runs SET lease_ends_at = NULL, wake_at = %s WHERE id = %s AND ticket = %s",
+        "UPDATE runs SET lease_ends_at = NULL, worker = NULL, heard_at = NULL, wake_at = %s"
+        " WHERE id = %s AND ticket = %s",
         [wake_at, run_id, ticket],
     )
 
@@ -137,27 +154,47 @@ async def decide(
     run_id: UUID,
     now: datetime,
     choose: Callable[[RunState], Sequence[Event]],
+    by: str | None = None,
 ) -> list[tuple[int, Event]]:
-    """Saves what a person has decided, and makes the run ready. Returns the events' numbers too.
+    """Saves what a person has decided, and hands the run on. Returns the events' numbers too.
 
     `choose` gets the run's state and returns the events. If it raises an error, nothing changes.
+    `by` is the person's name. It's saved with the decision. Raises Busy if it takes too long.
     """
     saved: list[tuple[int, Event]] = []
     async with connection.transaction():
-        # Like a claim. Other people wait here until we're done, and then see what we've saved.
-        cursor = await connection.execute(
-            "UPDATE runs SET ticket = ticket + 1 WHERE id = %s RETURNING ticket", [run_id]
+        await connection.execute(
+            "SELECT set_config('lock_timeout', %s, true)", [f"{PATIENCE.total_seconds()}s"]
         )
+        try:
+            # Everyone else waits here until we're done, and then sees what we've saved.
+            cursor = await connection.execute(
+                "SELECT ticket FROM runs WHERE id = %s FOR UPDATE", [run_id]
+            )
+        except LockNotAvailable:
+            raise Busy("A worker is writing something in this run right now. Try again.") from None
         row = await cursor.fetchone()
         if row is None:
             raise LookupError(f"There is no run {run_id}")
         [ticket] = row
         state = fold(await history(connection, run_id))
-        for event in choose(state):
+        events = choose(state)
+        # Like a claim, so that no worker can save or send anything that doesn't know about this.
+        # But if one is sending something right now, it has to be able to save how that ended.
+        sending = state.action_status == "sent"
+        if not sending:
+            ticket += 1
+            await connection.execute(
+                "UPDATE runs SET ticket = %s, worker = NULL WHERE id = %s", [ticket, run_id]
+            )
+        for event in events:
+            if isinstance(event, PersonDecided):
+                event = event.model_copy(update={"by": by})
             state = apply(state, event)
             number = await append(connection, run_id, ticket, event, state.status)
             saved.append((number, event))
-        await put_back(connection, run_id, ticket, now)
+        if not sending:
+            await put_back(connection, run_id, ticket, now)
     return saved
 
 

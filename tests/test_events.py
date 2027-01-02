@@ -48,7 +48,7 @@ EVENTS = [
     RunWaiting(reason="No money", empty=EmptyBudget(name="model", shared=True)),
     PersonDecided(decision="did_not_happen"),
     PersonDecided(decision="go_on"),
-    PersonDecided(decision="go_on", budget="model", added=Money(1)),
+    PersonDecided(decision="go_on", budget="model", added=Money(1), by="Ann"),
     RunFinished(answer=""),
     RunStopped(reason="It wasn't finished"),
 ]

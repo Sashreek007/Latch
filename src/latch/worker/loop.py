@@ -31,7 +31,7 @@ from latch.core.money import NOTHING, Money
 from latch.core.retry import pause
 from latch.core.settle import AskPerson, LookUp, SendAgain, WaitUntil, settle
 from latch.core.state import RunState, apply, fold
-from latch.core.steps import Do, Doubt, Finish, Plan, Stop, Wait, next_step
+from latch.core.steps import Cancel, Do, Doubt, Finish, Plan, Stop, Wait, next_step
 from latch.models.model import Model, NoAnswer, NotBilled
 from latch.store.budgets import NotEnough
 from latch.store.clock import Clock
@@ -97,16 +97,20 @@ async def work(
     saved: Callable[[UUID, int, Event], None],
     failed: Callable[[UUID, Exception], None],
     stopping: Callable[[], None],
+    worker: str | None = None,
 ) -> None:
     """Only takes runs of these agents. Others may have a worker of their own.
 
-    Calls `saved` for each event, and `failed` if a run has an error that can't be saved.
+    Calls `saved` for each event, and `failed` if a run has an error that can't be saved. What it
+    does is saved under the name `worker`.
 
     Only ends with an OperationalError, when Postgres is gone, or after Ctrl-C. If it has to finish
     a turn before that, it calls `stopping`.
     """
     while True:
-        turn = asyncio.create_task(take_a_turn(connection, clock, lease, agents, saved, failed))
+        turn = asyncio.create_task(
+            take_a_turn(connection, clock, lease, agents, saved, failed, worker)
+        )
         try:
             found_a_run = await asyncio.shield(turn)
         except asyncio.CancelledError:  # somebody pressed Ctrl-C
@@ -126,9 +130,10 @@ async def take_a_turn(
     agents: Mapping[str, Agent],
     saved: Callable[[UUID, int, Event], None],
     failed: Callable[[UUID, Exception], None],
+    worker: str | None = None,
 ) -> bool:
     """Claims a run, does one step and puts it back. False means there was nothing to claim."""
-    claimed = await claim(connection, await clock.now(), lease, agents.keys())
+    claimed = await claim(connection, await clock.now(), lease, agents.keys(), worker)
     if claimed is None:
         return False
 
@@ -220,6 +225,8 @@ async def step(turn: Turn, agent: Agent) -> datetime | None:
             await turn.save(state, RunFinished(answer=answer))
         case Stop(reason):
             await turn.save(state, RunStopped(reason=reason))
+        case Cancel(event):
+            await turn.save(state, event)
         case None:
             pass
     return None
@@ -262,7 +269,11 @@ async def do(
                 answer = await within(tool.time_limit, tool.lookup(key, **arguments))
                 if isinstance(answer, Found):
                     return await turn.save(state, happened(action_id, answer.result))
-                # It wasn't found, and it can't arrive any more. So go on, and send it again.
+                # It wasn't found, and it can't arrive any more.
+                if state.cancel_asked:
+                    gone = DidNotHappen("It never arrived, and then the run was cancelled")
+                    return await turn.save(state, said_no(action_id, gone))
+                # So go on, and send it again.
             case AskPerson(reason):
                 return await turn.save(state, RunWaiting(reason=reason))
 

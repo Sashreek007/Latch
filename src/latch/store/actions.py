@@ -12,6 +12,7 @@ from latch.core.events import (
     ActionUnsure,
     Event,
     PersonDecided,
+    RunCancelled,
     RunFinished,
     RunStarted,
     RunStopped,
@@ -52,7 +53,9 @@ async def update(connection: AsyncConnection, run_id: UUID, event: Event) -> Non
         case PersonDecided(budget=budget, added=added):
             if budget is not None and added is not None:
                 await budgets.add(connection, run_id, budget, added)
-        case RunStarted() | RunFinished() | RunStopped() | TryFailed() | RunWaiting():
+        case RunStarted() | RunFinished() | RunStopped() | RunCancelled():
+            pass
+        case TryFailed() | RunWaiting():
             pass
 
 

@@ -14,12 +14,13 @@ from crashlab.database import own_database
 from crashlab.promises import broken
 from crashlab.recipe import FATES, KINDS, TWISTS, Case
 from latch.core.settle import Kind
+from latch.core.state import fold
 from latch.store.migrate import migrate
 
 LEFT_OUT = [
     "local, if a request gets lost or comes late: it doesn't send any",
     "read, asks and changed: it changes nothing, so nobody has to say yes",
-    "two crashes, if the case isn't plain: possible, but it would take very long",
+    "two troubles at once, if the case isn't plain: possible, but it would take very long",
 ]
 
 
@@ -31,6 +32,7 @@ class Result:
     paid: int  # how often
     broken: dict[str, list[str]]  # the promises that didn't hold, and why
     known_gap: bool
+    cancelled: bool = False  # the run ended like that
 
 
 def calm_cases(kinds: Sequence[Kind] = KINDS) -> Iterator[Case]:
@@ -49,10 +51,12 @@ async def with_trouble(
     quick: bool,
     bug: str | None,
 ) -> AsyncGenerator[Story]:
-    """The same case again and again: a crash at each place, a freeze at each place, two crashes.
+    """The same case again and again: a crash, a freeze or a cancel at each place, and then two of
+    these together.
 
     How many places there are only shows when the case is played.
     """
+    deep = calm.twist == "plain" and not quick
 
     async def play(case: Case) -> Story:
         return await Play(case, *connections, bug=bug).play()
@@ -65,10 +69,15 @@ async def with_trouble(
     for place in places:
         story = await play(replace(calm, crashes=(place,)))
         yield story
-        if quick or calm.twist != "plain":
-            continue
-        for second in range(place + 1, len(story.places) + 1):
+        for second in range(place + 1, len(story.places) + 1) if deep else ():
             yield await play(replace(calm, crashes=(place, second)))
+            yield await play(replace(calm, crashes=(place,), cancel=second))
+    for place in places if calm.twist == "plain" or not quick else ():
+        story = await play(replace(calm, cancel=place))
+        yield story
+        for second in range(place, len(story.places) + 1) if deep else ():
+            yield await play(replace(calm, cancel=place, crashes=(second,)))
+            yield await play(replace(calm, cancel=place, freeze=second))
 
 
 def is_known_gap(story: Story) -> bool:
@@ -86,7 +95,8 @@ def is_known_gap(story: Story) -> bool:
 
 
 def judge(story: Story) -> Result:
-    return Result(story.case, len(story.record), broken(story), is_known_gap(story))
+    cancelled = fold(story.events).status == "cancelled"
+    return Result(story.case, len(story.record), broken(story), is_known_gap(story), cancelled)
 
 
 @asynccontextmanager

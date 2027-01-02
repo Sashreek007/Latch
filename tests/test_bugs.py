@@ -1,4 +1,4 @@
-"""Nine planted bugs. Each one breaks the promise that it should, and only while it's there."""
+"""Ten planted bugs. Each one breaks the promise that it should, and only while it's there."""
 
 from collections.abc import AsyncIterator
 
@@ -14,12 +14,13 @@ from crashlab.every import Result
 from crashlab.promises import PROMISES, broken
 from crashlab.recipe import Case, Twist
 from crashlab.trouble import Trouble
+from latch.core import cancel, steps
 from latch.core.settle import Kind
 from latch.store import actions, budgets, runs
 from latch.worker import loop
 from tests.helpers import another
 
-ONE, TWO, THREE, FOUR, FIVE, TABLES = PROMISES
+ONE, TWO, THREE, FOUR, FIVE, CANCEL, TABLES = PROMISES
 
 
 @pytest.fixture
@@ -51,6 +52,8 @@ async def both(
         ("B9", Case("keyed", twist="twice"), {TWO}),
         ("B8", Case("keyed", twist="changed"), {FIVE}),
         ("B8", Case("blind", twist="changed"), {FIVE}),
+        ("B10", Case("keyed", cancel=12), {CANCEL, TABLES}),  # it's sent, and hasn't arrived yet
+        ("B10", Case("blind", "reply-lost", cancel=16), {CANCEL}),
     ],
 )
 async def test_breaks_a_promise(
@@ -110,7 +113,7 @@ def test_each_promise_has_a_bug_that_breaks_it() -> None:
 @pytest.mark.parametrize("bug", BUGS)
 def test_latch_is_healthy_again_afterwards(bug: str) -> None:
     def parts() -> list[dict[str, object]]:
-        return [dict(vars(module)) for module in (loop, runs, budgets, actions)]
+        return [dict(vars(module)) for module in (loop, runs, budgets, actions, steps, cancel)]
 
     before = parts()
     with pytest.raises(ZeroDivisionError), plant(bug, Trouble()):
@@ -145,8 +148,8 @@ def test_the_command_says_which_bug_nobody_noticed(monkeypatch: pytest.MonkeyPat
     missed: list[str] = []
     outcome = CliRunner().invoke(app, ["bugs"])
     assert outcome.exit_code == 0
-    assert outcome.output.count("1 of 1 cases broken") == 9
-    assert outcome.output.endswith("All 9 bugs are noticed.\n")
+    assert outcome.output.count("1 of 1 cases broken") == 10
+    assert outcome.output.endswith("All 10 bugs are noticed.\n")
     missed += ["B6", "B8"]  # their own promise isn't broken, only another one
     outcome = CliRunner().invoke(app, ["bugs"])
     assert outcome.exit_code == 1
