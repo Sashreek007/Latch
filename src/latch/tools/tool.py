@@ -12,7 +12,7 @@ from pydantic import AfterValidator, BaseModel, Field, ValidationError, create_m
 
 from latch.core.actions import Found, NotFound
 from latch.core.events import MODEL, Arguments, Hold, ToolDescription
-from latch.core.money import Money, usd
+from latch.core.money import Money, in_dollars, usd
 from latch.core.settle import Kind
 
 # These kinds get their first argument from Latch. The model never hears about it.
@@ -47,6 +47,7 @@ class Tool:
     spends: str | None = None  # the name of a budget
     amount: str | None = None  # the argument that says how much
     time_limit: timedelta = TIME_LIMIT
+    ask_above: Money | None = None  # a person has to approve everything above this
 
     def __call__(self, *args: Any, **kwargs: Any) -> Awaitable[str]:
         """Makes `refund(1042)` work, as if it was still a function."""
@@ -76,6 +77,18 @@ class Tool:
             return None
         return Hold(budget=self.spends, amount=arguments[self.amount])
 
+    def needs_yes(self, arguments: Mapping[str, Any]) -> str | None:
+        """Why a person has to approve this first, or None if nobody has to."""
+        if self.ask_above is None or self.amount is None:
+            return None
+        amount = arguments[self.amount]
+        if amount <= self.ask_above:
+            return None
+        limit = in_dollars(self.ask_above)
+        return (
+            f"{self.name} is about ${in_dollars(amount)}. Above ${limit}, a person has to say yes"
+        )
+
 
 def find(tools: Sequence[Tool], name: str) -> Tool:
     for tool in tools:
@@ -93,6 +106,7 @@ def tool(
     late_window: timedelta | None = None,
     spends: str | None = None,
     time_limit: timedelta = TIME_LIMIT,
+    ask_above: Money | None = None,
 ) -> Callable[[Callable[..., Awaitable[str]]], Tool]:
     """Write `@tool(kind="read")` above a function to turn it into a tool.
 
@@ -108,6 +122,9 @@ def tool(
     late window says how long a request can be on its way, before "not found" can be believed.
 
     A tool that gives money away says which budget it spends. One of its arguments is the Money.
+
+    With `ask_above=usd("50")`, a person has to approve each use for more than $50. The model isn't
+    told about the limit. Otherwise it could turn one big refund into five small ones.
 
     After the time limit, Latch stops waiting for the tool. It may still have happened.
     """
@@ -132,12 +149,13 @@ def tool(
         if lookup is not None and types(lookup) != types(function):
             raise ValueError(f"{lookup.__name__} needs the same arguments as {name}")
         amount = None
-        if spends is not None:
-            if kind == "local":
-                raise ValueError(f"{name} is 'local', so it can't spend a budget")
+        if spends is not None and kind == "local":
+            raise ValueError(f"{name} is 'local', so it can't spend a budget")
+        if spends is not None or ask_above is not None:
             amounts = [each for each, annotation in types(function).items() if annotation is Money]
             if len(amounts) != 1:
-                raise ValueError(f"{name} spends {spends!r}, so it needs one argument with Money")
+                setting = "spends" if spends is not None else "ask_above"
+                raise ValueError(f"{name} has {setting}=..., so it needs one argument with Money")
             amount = amounts[0]
         return Tool(
             name,
@@ -151,6 +169,7 @@ def tool(
             spends,
             amount,
             time_limit,
+            ask_above,
         )
 
     return label

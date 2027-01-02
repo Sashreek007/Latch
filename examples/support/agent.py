@@ -48,6 +48,19 @@ refunds = Agent(
     budgets={"refunds": usd("300")},
 )
 
+# More than $50, so a person has to approve it.
+big_refunds = replace(
+    refunds,
+    name="big_refunds",
+    model=ScriptedModel(
+        [
+            UseTool(tool="refund", arguments={"order": 1045, "amount": "220.00"}),
+            Answer(text="You get your $220 back."),
+        ],
+        wait=1,
+    ),
+)
+
 replacements = Agent(
     name="replacements",
     model=ScriptedModel(

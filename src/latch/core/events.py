@@ -126,13 +126,16 @@ class RunWaiting(BaseModel, frozen=True, extra="forbid"):
     type: Literal["run_waiting"] = "run_waiting"
     reason: Text
     empty: EmptyBudget | None = None  # if it waits for money
+    approve: str | None = None  # if it waits for a yes, the fingerprint of the action
 
 
 class PersonDecided(BaseModel, frozen=True, extra="forbid"):
     """A person has helped, so the run can go on."""
 
     type: Literal["person_decided"] = "person_decided"
-    decision: Literal["happened", "did_not_happen", "go_on"]
+    decision: Literal["happened", "did_not_happen", "go_on", "approved", "refused"]
+    action_id: str | None = None  # the action that it's about, if it's about one
+    fingerprint: str | None = None  # the yes only counts for exactly this
     budget: str | None = None  # the run may spend more from this one
     added: Money | None = None  # so much more
 
