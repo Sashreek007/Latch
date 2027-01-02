@@ -9,6 +9,7 @@ from latch.core.events import (
     ActionSent,
     ActionSettled,
     ActionUnsure,
+    EmptyBudget,
     Event,
     PersonDecided,
     RunFinished,
@@ -19,6 +20,7 @@ from latch.core.events import (
     from_json,
     to_json,
 )
+from latch.core.money import Money
 
 STARTED = RunStarted(agent="support", task="My mug arrived broken")
 EVENTS = [
@@ -32,8 +34,10 @@ EVENTS = [
     ActionUnsure(action_id="a1", reason="TimeoutError()"),
     TryFailed(reason="ValueError()"),
     RunWaiting(reason="It failed 5 times"),
+    RunWaiting(reason="No money", empty=EmptyBudget(name="model", shared=True)),
     PersonDecided(decision="did_not_happen"),
     PersonDecided(decision="go_on"),
+    PersonDecided(decision="go_on", budget="model", added=Money(1)),
     RunFinished(answer=""),
     RunStopped(reason="It wasn't finished"),
 ]
@@ -88,6 +92,10 @@ def test_an_old_event_still_works() -> None:
     assert from_json(old) == STARTED
     old = '{"type": "action_settled", "action_id": "a1", "outcome": "happened", "result": "Hi"}'
     assert from_json(old) == ActionSettled(action_id="a1", outcome="happened", result="Hi")
+    old = '{"type": "run_waiting", "reason": "It failed 5 times"}'
+    assert from_json(old) == RunWaiting(reason="It failed 5 times")
+    old = '{"type": "person_decided", "decision": "go_on"}'
+    assert from_json(old) == PersonDecided(decision="go_on")
     assert from_json('{"type": "action_sent", "action_id": "a1"}') == ActionSent(action_id="a1")
 
 

@@ -47,9 +47,10 @@ async def update(connection: AsyncConnection, run_id: UUID, event: Event) -> Non
             await budgets.settle(connection, run_id, action_id, cost)
         case ActionUnsure(action_id=action_id):  # it may have happened, so its money stays held
             await move(connection, run_id, action_id, "unsure")
-        case RunStarted() | RunFinished() | RunStopped():
-            pass
-        case TryFailed() | RunWaiting() | PersonDecided():
+        case PersonDecided(budget=budget, added=added):
+            if budget is not None and added is not None:
+                await budgets.add(connection, run_id, budget, added)
+        case RunStarted() | RunFinished() | RunStopped() | TryFailed() | RunWaiting():
             pass
 
 

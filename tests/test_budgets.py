@@ -156,7 +156,7 @@ async def test_ten_runs_want_the_last_20_dollars(database: AsyncConnection) -> N
 
 async def test_every_cent_can_be_used_but_no_more(database: AsyncConnection) -> None:
     run_id = await planned_run(database, refunds="20")
-    with pytest.raises(NotEnough, match=r"refunds has less than \$20.000001 left"):
+    with pytest.raises(NotEnough, match=r"refunds has \$20.00 left, and this needs \$20.000001"):
         await hold(database, run_id, "a1", "refunds", Money(usd("20") + 1))
     assert await held(database) == [(run_id, "refunds", 0)]
 
@@ -227,8 +227,12 @@ async def test_takes_the_money_from_the_right_budgets(database: AsyncConnection)
 @pytest.mark.parametrize(
     ("own", "all_runs", "problem"),
     [
-        ("20", "7.99", r"The budget that all runs share for refunds has less than \$8.00 left"),
-        ("7.99", "20", r"This run's budget for refunds has less than \$8.00 left"),
+        (
+            "20",
+            "7.99",
+            r"The budget that all runs share for refunds has \$7.99 left",
+        ),
+        ("7.99", "20", r"This run's budget for refunds has \$7.99 left"),
     ],
 )
 async def test_both_budgets_need_to_have_enough(
@@ -256,7 +260,7 @@ async def test_a_shared_limit_can_change(database: AsyncConnection) -> None:
     await send(database, run_id, "a1", "8")
 
     await share(database, "refunds", usd("5"))  # less than what's held already
-    with pytest.raises(NotEnough):
+    with pytest.raises(NotEnough, match=r"has \$0.00 left"):
         await send(database, run_id, "a2", "0.01")
     settled = ActionSettled(action_id="a1", outcome="happened", result="")
     await append(database, run_id, 0, settled, "ready")

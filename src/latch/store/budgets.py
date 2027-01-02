@@ -6,11 +6,20 @@ from uuid import UUID
 
 from psycopg import AsyncConnection
 
+from latch.core.events import EmptyBudget
 from latch.core.money import NOTHING, Money, in_dollars
 
 
 class NotEnough(Exception):
-    """The budget doesn't have that much left. The model reads the message."""
+    """The budget doesn't have that much left. The model or a person reads the message."""
+
+    def __init__(self, budget: str, shared: bool, left: Money, needed: Money) -> None:
+        whose = "The budget that all runs share" if shared else "This run's budget"
+        super().__init__(
+            f"{whose} for {budget} has ${in_dollars(left)} left, and this needs"
+            f" ${in_dollars(needed)}"
+        )
+        self.empty = EmptyBudget(name=budget, shared=shared)
 
 
 async def create(connection: AsyncConnection, run_id: UUID, budgets: Mapping[str, Money]) -> None:
@@ -27,6 +36,13 @@ async def share(connection: AsyncConnection, name: str, most: Money) -> None:
         "INSERT INTO budgets (name, most) VALUES (%s, %s)"
         " ON CONFLICT (run_id, name) DO UPDATE SET most = excluded.most",
         [name, most],
+    )
+
+
+async def add(connection: AsyncConnection, run_id: UUID, name: str, more: Money) -> None:
+    """Raises the limit of one run. Has to be in the transaction that saves the event."""
+    await connection.execute(
+        "UPDATE budgets SET most = most + %s WHERE run_id = %s AND name = %s", [more, run_id, name]
     )
 
 
@@ -79,8 +95,11 @@ async def hold(
             {"amount": amount, "id": budget_id},
         )
         if cursor.rowcount == 0:
-            whose = "The budget that all runs share for" if shared else "This run's budget for"
-            raise NotEnough(f"{whose} {name} has less than ${in_dollars(amount)} left")
+            cursor = await connection.execute(
+                "SELECT greatest(most - held - spent, 0) FROM budgets WHERE id = %s", [budget_id]
+            )
+            [(left,)] = await cursor.fetchall()
+            raise NotEnough(name, shared, left, needed=amount)
         await connection.execute(
             "INSERT INTO holds (run_id, action_id, try, budget_id, amount, status)"
             " VALUES (%s, %s, %s, %s, %s, 'held')",

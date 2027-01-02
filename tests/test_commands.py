@@ -18,6 +18,7 @@ from latch.core.events import (
     ActionSent,
     ActionSettled,
     ActionUnsure,
+    EmptyBudget,
     Event,
     Hold,
     RunFinished,
@@ -206,6 +207,44 @@ async def test_waiting_lists_the_runs_that_need_a_person(database: AsyncConnecti
     ]
 
 
+def no_money(shared: bool) -> RunWaiting:
+    return RunWaiting(reason="No money", empty=EmptyBudget(name="model", shared=shared))
+
+
+async def test_says_how_to_give_a_run_more_money(database: AsyncConnection) -> None:
+    mine = await add_run(database, no_money(shared=False), agent="thrifty")
+    everybody = await add_run(database, no_money(shared=True), agent="thrifty")
+    assert (await asyncio.to_thread(latch, "waiting")).output.splitlines() == [
+        f"{mine}  thrifty       No money",
+        f"  For more money: latch continue {mine} --add DOLLARS",
+        f"{everybody}  thrifty       No money",
+        "  For all runs:   latch budget model DOLLARS",
+        f"  To try again:   latch continue {everybody}",
+        "2 of 2 need a person",
+    ]
+
+    wrong = await asyncio.to_thread(latch, "continue", str(mine), "--add", "lots")
+    assert (wrong.exit_code, wrong.stderr) == (1, 'Write dollars like "8.50"\n')
+    wrong = await asyncio.to_thread(latch, "continue", str(everybody), "--add", "1")
+    problem = "All runs share this money. Use: latch budget model DOLLARS\n"
+    assert (wrong.exit_code, wrong.stderr) == (1, problem)
+    more = await asyncio.to_thread(latch, "continue", str(mine), "--add", "0.50")
+    assert more.output == "  3  person_decided  go_on with $0.50 more for model\n"
+
+
+def test_a_run_that_got_more_money_is_finished(database: AsyncConnection) -> None:
+    run_id = latch("start", "thrifty", TASK).output.strip()
+    reason = "This run's budget for model has $0.04 left, and this needs $0.05"
+    assert reason in work(8)[-1]
+    assert reason in latch("waiting").output
+    latch("continue", run_id, "--add", "0.01")
+    work(3)
+    assert latch("runs").output.endswith("1 of 1 done\n")
+    assert latch("budgets", run_id).output == (
+        "model         this run  $0.04 spent and $0.00 held, of $0.07\n"
+    )
+
+
 @pytest.mark.parametrize(
     ("word", "outcome", "looked"),
     [
@@ -370,7 +409,7 @@ async def test_says_when_there_is_no_such_agent(
 ) -> None:
     wrong_name = await asyncio.to_thread(latch, "start", "suport", TASK)
     assert wrong_name.exit_code == 1
-    assert wrong_name.output == "There is no agent 'suport', only: support\n"
+    assert wrong_name.output == "There is no agent 'suport', only: support, thrifty\n"
 
     monkeypatch.setenv("LATCH_AGENTS", "no.such.module")
     for command in (["start", "support", TASK], ["work"]):
@@ -390,7 +429,7 @@ async def test_one_bad_run_does_not_stop_the_worker(database: AsyncConnection) -
     problem, *others = work(11)
 
     assert others == [f"{str(good)[:8]}  {line}" for line in LINES[1:]]
-    reason = """LookupError("There is no agent 'gone', only: support")"""
+    reason = """LookupError("There is no agent 'gone', only: support, thrifty")"""
     assert problem == f"{str(bad)[:8]}    2  try_failed      {reason}"
     assert sorted(await overview(database, await clock.now())) == sorted(
         [(bad, "gone", 2, "asleep"), (good, "support", 11, "done")]

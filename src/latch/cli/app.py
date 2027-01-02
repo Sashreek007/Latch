@@ -29,7 +29,7 @@ from latch.core.events import (
     RunWaiting,
     TryFailed,
 )
-from latch.core.money import in_dollars, usd
+from latch.core.money import Money, in_dollars, usd
 from latch.core.person import NoQuestion, answer, can_answer, can_go_on, go_on
 from latch.core.state import RunState, fold
 from latch.store import budgets
@@ -156,10 +156,7 @@ def list_runs() -> None:
 @app.command("budget")
 def share_a_budget(name: str, dollars: str) -> None:
     """Set a limit for all runs together, for example: latch budget refunds 1000"""
-    try:
-        most = usd(dollars)
-    except ValueError as error:
-        fail(str(error))
+    most = read_dollars(dollars)
 
     async def command() -> None:
         async with await connect() as connection:
@@ -215,7 +212,11 @@ def list_runs_that_need_a_person() -> None:
                 if can_answer(state):
                     typer.echo(f"  Find out, then: latch answer {run_id} happened")
                     typer.echo(f"              or: latch answer {run_id} did-not-happen")
-                if can_go_on(state):
+                if state.empty is not None and state.empty.shared:
+                    typer.echo(f"  For all runs:   latch budget {state.empty.name} DOLLARS")
+                if state.empty is not None and not state.empty.shared:
+                    typer.echo(f"  For more money: latch continue {run_id} --add DOLLARS")
+                elif can_go_on(state):
                     typer.echo(f"  To try again:   latch continue {run_id}")
         typer.echo(f"{len(stuck)} of {len(runs)} need a person")
 
@@ -234,9 +235,13 @@ def answer_a_run(run_id: UUID, what: Answer) -> None:
 
 
 @app.command("continue")
-def continue_a_run(run_id: UUID) -> None:
-    """Let a run go on that was stopped, or that had five errors in a row."""
-    help_a_run(run_id, go_on)
+def continue_a_run(
+    run_id: UUID,
+    add: Annotated[str | None, typer.Option(help="Dollars, if the run's budget was empty.")] = None,
+) -> None:
+    """Let a run go on that was stopped, had five errors in a row, or ran out of money."""
+    more = None if add is None else read_dollars(add)
+    help_a_run(run_id, lambda state: go_on(state, more))
 
 
 def help_a_run(run_id: UUID, choose: Callable[[RunState], Sequence[Event]]) -> None:
@@ -282,6 +287,13 @@ def run(command: Coroutine[Any, Any, None]) -> None:
 def fail(message: str) -> NoReturn:
     typer.echo(message, err=True)
     raise typer.Exit(1)
+
+
+def read_dollars(text: str) -> Money:
+    try:
+        return usd(text)
+    except ValueError as error:
+        fail(str(error))
 
 
 def read_lease() -> timedelta:
@@ -336,6 +348,8 @@ def describe(number: int, event: Event) -> str:
             text = reason
         case RunWaiting(reason=reason) | RunStopped(reason=reason):
             text = reason
+        case PersonDecided(budget=str(budget), added=int(added)):
+            text = f"go_on with ${in_dollars(Money(added))} more for {budget}"
         case PersonDecided(decision=decision):
             text = decision
         case RunFinished(answer=answer):

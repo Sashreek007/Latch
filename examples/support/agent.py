@@ -1,5 +1,7 @@
 """The mug shop's agents. Their models only follow a script, so they always do the same."""
 
+from dataclasses import replace
+
 from examples.support.tools import (
     add_note,
     look_up_order,
@@ -71,6 +73,14 @@ emails = Agent(
         wait=1,
     ),
     tools=[send_email],
+)
+
+# A scripted model is free. This one has a pretend price, and a budget that's soon empty.
+thrifty = Agent(
+    name="thrifty",
+    model=replace(support.model, most=usd("0.05"), price=usd("0.02")),
+    tools=[look_up_order],
+    budgets={"model": usd("0.06")},
 )
 
 everything = Agent(

@@ -30,6 +30,7 @@ from latch.core.settle import AskPerson, LookUp, SendAgain, WaitUntil, settle
 from latch.core.state import RunState, apply, fold
 from latch.core.steps import MODEL, Do, Doubt, Finish, Plan, Stop, Wait, next_step
 from latch.models.scripted import ScriptedModel
+from latch.store.budgets import NotEnough
 from latch.store.clock import Clock
 from latch.store.runs import LostLease, append, claim, history, lock, put_back, renew
 from latch.tools.tool import Tool, WrongRequest, find
@@ -257,6 +258,11 @@ async def do(
             await do_outside(turn, state, action_id, tool, hold, call)
     except (DidNotHappen, Refused) as no:  # the model decides what to do next
         await turn.save(state, said_no(action_id, no))
+    except NotEnough as problem:
+        if unsure:  # an earlier try may have happened, so this isn't a clear no
+            raise
+        reason = f"{problem}. Nothing was sent."
+        await turn.save(state, ActionSettled(action_id=action_id, outcome="refused", result=reason))
     return None
 
 
@@ -266,7 +272,10 @@ async def ask(
     """Asking twice does no harm, but each try can be billed. So each one holds its own money."""
     most = await model.most_it_can_cost(events)
     hold = Hold(budget=MODEL, amount=most) if most > NOTHING else None
-    await turn.save(state, ActionSent(action_id=action_id, hold=hold))
+    try:
+        await turn.save(state, ActionSent(action_id=action_id, hold=hold))
+    except NotEnough as problem:  # so the model can't be asked what to do about it
+        return await turn.save(state, RunWaiting(reason=str(problem), empty=problem.empty))
     try:
         reply = await model.ask(events)
     except (DidNotHappen, Refused) as no:
