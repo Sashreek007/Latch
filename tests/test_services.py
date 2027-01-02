@@ -1,30 +1,13 @@
 """The pretend services. Each test starts its own, on a port that's free."""
 
-from collections.abc import Generator, Iterator
+from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
-from threading import Thread
 
 import httpx
 import pytest
 
 from examples.services.payments import Payments
-from examples.services.server import Service
-
-
-@contextmanager
-def running(service: Service) -> Generator[httpx.Client]:
-    """The service works in the background, and you get a client that knows its address."""
-    thread = Thread(target=service.serve_forever, kwargs={"poll_interval": 0.01})
-    thread.start()
-    try:
-        address = f"http://127.0.0.1:{service.server_port}"
-        with httpx.Client(base_url=address, timeout=5, trust_env=False) as client:
-            yield client
-    finally:
-        service.shutdown()
-        thread.join()
-        service.server_close()
+from tests.helpers import running
 
 
 @pytest.fixture

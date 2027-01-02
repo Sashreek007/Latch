@@ -313,7 +313,7 @@ async def test_any_other_error_makes_it_unsure(
     assert await history(database, run_id) == [*WHOLE_RUN[:planned], *tries, *WHOLE_RUN[planned:]]
 
 
-@pytest.mark.parametrize("kind", ["blind", "lookup", "read", "keyed"])
+@pytest.mark.parametrize("kind", ["blind", "lookup", "read"])
 async def test_only_a_read_tool_is_used_again(database: AsyncConnection, kind: Kind) -> None:
     timed_out, crashed, new = [await start_at(database, events=saved) for saved in (6, 6, 5)]
     no_reply = ActionUnsure(action_id="a2", reason="TimeoutError()")

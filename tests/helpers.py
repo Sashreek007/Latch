@@ -1,12 +1,17 @@
 """Small things that more than one test file needs."""
 
 import asyncio
+from collections.abc import Generator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from threading import Thread
 from uuid import UUID
 
+import httpx
 from psycopg import AsyncConnection
 
+from examples.services.server import Service
 from latch.core.events import Event
 from latch.store.database import LOCAL
 from latch.store.runs import LEASE
@@ -77,3 +82,18 @@ async def finish(
     """Works until there's nothing left to claim."""
     while await take_a_turn(database, clock, lease, lambda name: agent, ignore, stop):
         pass
+
+
+@contextmanager
+def running(service: Service) -> Generator[httpx.Client]:
+    """The service works in the background, and you get a client that knows its address."""
+    thread = Thread(target=service.serve_forever, kwargs={"poll_interval": 0.01})
+    thread.start()
+    try:
+        address = f"http://127.0.0.1:{service.server_port}"
+        with httpx.Client(base_url=address, timeout=5, trust_env=False) as client:
+            yield client
+    finally:
+        service.shutdown()
+        thread.join()
+        service.server_close()

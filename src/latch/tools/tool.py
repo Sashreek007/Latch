@@ -21,6 +21,12 @@ Kind = Literal[
     "blind",  # only a person can find out
 ]
 
+# These kinds get their first argument from Latch. The model never hears about it.
+FIRST: dict[Kind, tuple[str, type]] = {
+    "local": ("connection", AsyncConnection),
+    "keyed": ("key", str),
+}
+
 
 class WrongRequest(Exception):
     """The model asked for something that doesn't work. The message is for the model."""
@@ -71,6 +77,9 @@ def tool(
 
     The first argument of a "local" tool is the connection to the database. Latch has already
     started a transaction on it, and ends it. If the tool raises an error, everything is undone.
+
+    The first argument of a "keyed" tool is the key. Every try of the same action gets the same
+    one, so the service can tell that it's a repeat.
     """
 
     def label(function: Callable[..., Awaitable[str]]) -> Tool:
@@ -92,11 +101,11 @@ def tool(
 def read_arguments(function: Callable[..., Awaitable[str]], kind: Kind) -> type[BaseModel]:
     """Makes a Pydantic model with one field for each argument that the model chooses."""
     arguments = list(inspect.signature(function, eval_str=True).parameters.values())
-    if kind == "local":  # the connection comes from Latch, so the model never hears about it
-        if not arguments or arguments[0].annotation is not AsyncConnection:
-            raise ValueError(
-                f"{function.__name__} is 'local', so it needs an AsyncConnection first"
-            )
+    if kind in FIRST:
+        name, annotation = FIRST[kind]
+        if [(each.name, each.annotation) for each in arguments[:1]] != [(name, annotation)]:
+            first = f"{name}: {annotation.__name__}"
+            raise ValueError(f"{function.__name__} is {kind!r}, so it has to begin with `{first}`")
         del arguments[0]
 
     fields: dict[str, Any] = {}

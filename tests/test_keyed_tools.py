@@ -1,0 +1,213 @@
+"""Tools with a key. Latch sends it again, and the service can tell that it's a repeat."""
+
+from collections.abc import Awaitable, Callable, Iterator
+from dataclasses import replace
+from typing import Any
+from uuid import UUID
+
+import httpx
+import pytest
+from psycopg import AsyncConnection
+
+from examples.services.payments import Payments
+from examples.support import tools
+from examples.support.tools import refund
+from latch.core.actions import DidNotHappen
+from latch.core.events import (
+    ActionPlanned,
+    ActionSent,
+    ActionSettled,
+    ActionUnsure,
+    Event,
+    RunFinished,
+    RunStarted,
+)
+from latch.core.steps import MODEL, Answer, UseTool
+from latch.models.scripted import ScriptedModel
+from latch.store.runs import LEASE, append, history, start
+from latch.worker.loop import Agent, take_a_turn
+from tests.helpers import NOON, PretendClock, ignore, running
+
+STARTED = RunStarted(agent="refunds", task="My mug arrived broken")
+REFUND = UseTool(tool="refund", arguments={"order": 1042, "dollars": 8})
+ANSWER = Answer(text="You get your $8 back.")
+SENT = ActionSent(action_id="a2")
+BEFORE: list[Event] = [
+    STARTED,
+    ActionPlanned(action_id="a1", tool=MODEL, arguments={}),
+    ActionSent(action_id="a1"),
+    ActionSettled(action_id="a1", outcome="happened", result=REFUND.model_dump_json()),
+    ActionPlanned(action_id="a2", tool="refund", arguments=REFUND.arguments),
+    SENT,
+]
+AFTER: list[Event] = [
+    ActionPlanned(action_id="a3", tool=MODEL, arguments={}),
+    ActionSent(action_id="a3"),
+    ActionSettled(action_id="a3", outcome="happened", result=ANSWER.model_dump_json()),
+    RunFinished(answer="You get your $8 back."),
+]
+
+
+def settled(result: str, outcome: Any = "happened") -> ActionSettled:
+    return ActionSettled(action_id="a2", outcome=outcome, result=result)
+
+
+def unsure(reason: str) -> ActionUnsure:
+    return ActionUnsure(action_id="a2", reason=reason)
+
+
+def new_agent(function: Callable[..., Awaitable[str]] = refund.function) -> Agent:
+    model = ScriptedModel([REFUND, ANSWER])
+    return Agent("refunds", model, [replace(refund, function=function)])
+
+
+async def start_at(database: AsyncConnection, events: int) -> UUID:
+    """A run that already has its first events. Nobody has it."""
+    run_id = await start(database, STARTED, NOON)
+    for event in BEFORE[1:events]:
+        await append(database, run_id, 0, event, "ready")
+    return run_id
+
+
+def expected(run_id: UUID, error: Exception) -> None:
+    """These runs have errors, and their events say so."""
+
+
+async def work_for(
+    seconds: int, database: AsyncConnection, clock: PretendClock, agent: Agent
+) -> None:
+    """After an error a run sleeps. So the clock moves on until nobody has anything to do."""
+    for _ in range(seconds):
+        while await take_a_turn(
+            database, clock, LEASE, lambda name: agent, ignore, expected
+        ):
+            pass
+        clock.advance(1)
+
+
+@pytest.fixture
+def payments(monkeypatch: pytest.MonkeyPatch) -> Iterator[httpx.Client]:
+    """A real payment service for the real tool, but it isn't patient."""
+    with running(Payments(port=0)) as client:
+        monkeypatch.setattr(tools, "PAYMENTS", str(client.base_url).rstrip("/"))
+        monkeypatch.setattr(tools, "TIMEOUT", 0.3)
+        yield client
+
+
+async def test_a_lost_reply_is_only_one_refund(
+    database: AsyncConnection, payments: httpx.Client
+) -> None:
+    payments.post("/lose-next-reply")
+    run_ids = [await start(database, STARTED, NOON) for _ in range(2)]
+    await work_for(120, database, PretendClock(), new_agent())
+
+    runs = [await history(database, run_id) for run_id in run_ids]
+    lost, fine = sorted(runs, key=len, reverse=True)
+    timeout = unsure("ReadTimeout('')")
+    assert lost == [*BEFORE, timeout, SENT, settled("Refund r1: $8 for order 1042"), *AFTER]
+    assert fine == [*BEFORE, settled("Refund r2: $8 for order 1042"), *AFTER]
+    assert payments.get("/").json() == [  # one for each run, because the keys are different
+        {"id": "r1", "order": 1042, "dollars": 8},
+        {"id": "r2", "order": 1042, "dollars": 8},
+    ]
+
+
+async def test_a_crash_is_only_one_refund(
+    database: AsyncConnection, payments: httpx.Client
+) -> None:
+    run_id = await start(database, STARTED, NOON)
+    clock = PretendClock()
+
+    async def crashes_after_the_refund(key: str, order: int, dollars: int) -> str:
+        await refund(key, order, dollars)
+        raise SystemExit
+
+    with pytest.raises(SystemExit):
+        await work_for(1, database, clock, new_agent(crashes_after_the_refund))
+    clock.advance(30)
+    await work_for(5, database, clock, new_agent())
+
+    lost = unsure("It was sent, but no result was saved")
+    assert await history(database, run_id) == [
+        *BEFORE, lost, SENT, settled("Refund r1: $8 for order 1042"), *AFTER
+    ]  # fmt: skip
+    assert len(payments.get("/").json()) == 1
+
+
+async def test_each_action_has_its_own_key(database: AsyncConnection) -> None:
+    run_ids = [await start(database, STARTED, NOON) for _ in range(2)]
+    keys: list[str] = []
+
+    async def breaks_often(key: str, order: int, dollars: int) -> str:
+        keys.append(key)
+        if keys.count(key) < 3:
+            raise TimeoutError
+        return "Refunded"
+
+    twice = replace(new_agent(breaks_often), model=ScriptedModel([REFUND, REFUND, ANSWER]))
+    await work_for(500, database, PretendClock(), twice)
+
+    # Written out, because a new version of Latch has to make the same keys.
+    both = [f"{run_id}-{action_id}" for run_id in run_ids for action_id in ("a2", "a4")]
+    assert sorted(keys) == sorted(both * 3)
+    assert [(await history(database, run_id))[-1] for run_id in run_ids] == [AFTER[-1]] * 2
+
+
+async def test_a_later_try_cant_speak_for_the_first(database: AsyncConnection) -> None:
+    run_id = await start_at(database, events=5)
+    answers = [DidNotHappen("No line"), TimeoutError(), DidNotHappen("No line"), "Refunded"]
+
+    async def each_time_different(key: str, order: int, dollars: int) -> str:
+        answer = answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    agent = replace(new_agent(each_time_different), model=ScriptedModel([REFUND, REFUND, ANSWER]))
+    await work_for(300, database, PretendClock(), agent)
+
+    events = await history(database, run_id)
+    assert events[5:7] == [SENT, settled("No line", "did_not_happen")]  # there was no try before it
+    sent = ActionSent(action_id="a4")
+    assert events[11:17] == [
+        sent,
+        ActionUnsure(action_id="a4", reason="TimeoutError()"),
+        sent,
+        ActionUnsure(
+            action_id="a4",
+            reason='StillUnsure("Only this try is certain that it didn\'t happen: No line")',
+        ),
+        sent,
+        ActionSettled(action_id="a4", outcome="happened", result="Refunded"),
+    ]
+
+
+async def test_the_service_may_refuse_a_later_try(
+    database: AsyncConnection, payments: httpx.Client
+) -> None:
+    payments.post("/lose-next-reply")
+    cash = UseTool(tool="refund", arguments={"order": 1044, "dollars": 8})
+    agent = replace(new_agent(), model=ScriptedModel([cash, ANSWER]))
+    run_id = await start(database, STARTED, NOON)
+    await work_for(120, database, PretendClock(), agent)
+
+    events = await history(database, run_id)
+    assert events[5:9] == [
+        SENT,
+        unsure("ReadTimeout('')"),
+        SENT,
+        settled("Order 1044 was paid in cash", "refused"),  # the same key, so the same answer
+    ]
+    assert payments.get("/").json() == []
+
+
+async def test_a_service_that_isnt_there_leaves_it_unsure(
+    database: AsyncConnection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(tools, "PAYMENTS", "http://127.0.0.1:9")
+    run_id = await start_at(database, events=5)
+    await work_for(1, database, PretendClock(), new_agent())
+    [sent, problem] = (await history(database, run_id))[5:]
+    assert sent == SENT
+    assert isinstance(problem, ActionUnsure)
+    assert problem.reason.startswith("ConnectError")

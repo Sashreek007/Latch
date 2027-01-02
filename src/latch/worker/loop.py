@@ -184,8 +184,13 @@ async def do(
         refused = ActionSettled(action_id=action_id, outcome="refused", result=str(problem))
         return await turn.save(state, refused)
 
-    if unsure and kind != "read":
+    if unsure and kind not in ("read", "keyed"):
         raise StillUnsure(f"Nobody knows if {action.tool} happened, so it isn't sent again")
+    if kind == "keyed":
+        # Never change how a key is made. Runs that are in the middle of a try would get a new one.
+        call = partial(call, f"{turn.run_id}-{action_id}")
+        if unsure:
+            call = partial(try_again, call)
 
     try:
         if kind == "local":
@@ -224,6 +229,14 @@ async def do_outside(
         await turn.save(state, ActionUnsure(action_id=action_id, reason=repr(error)))
         raise
     await turn.save(state, ActionSettled(action_id=action_id, outcome="happened", result=result))
+
+
+async def try_again(call: Callable[[], Awaitable[str]]) -> str:
+    """This try may know that it didn't happen, but it can't speak for the ones before."""
+    try:
+        return await call()
+    except DidNotHappen as no:
+        raise StillUnsure(f"Only this try is certain that it didn't happen: {no}") from no
 
 
 async def ask(model: ScriptedModel, events: Sequence[Event]) -> str:

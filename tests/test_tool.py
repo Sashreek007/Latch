@@ -7,7 +7,7 @@ import pytest
 from psycopg import AsyncConnection
 from pydantic import JsonValue
 
-from latch.tools.tool import WrongRequest, find, tool
+from latch.tools.tool import Tool, WrongRequest, find, tool
 
 
 @tool(kind="blind")
@@ -50,34 +50,49 @@ async def test_a_tool_still_works_like_a_function() -> None:
     assert await count_mugs() == "12"
 
 
-@pytest.mark.parametrize("kind", ["read", "keyed", "blind"])
-def test_three_kinds_need_nothing_else(kind: Any) -> None:
+@pytest.mark.parametrize("kind", ["read", "blind"])
+def test_two_kinds_need_nothing_else(kind: Any) -> None:
     assert tool(kind=kind)(count_mugs.function).kind == kind
     with pytest.raises(ValueError, match=f"count_mugs has .* its kind is '{kind}'"):
         tool(kind=kind, lookup=was_it_sent)(count_mugs.function)
 
 
-def test_the_model_never_hears_about_the_connection() -> None:
-    @tool(kind="local")
-    async def add_note(connection: AsyncConnection, order: int) -> str:
+@tool(kind="local")
+async def add_note(connection: AsyncConnection, order: int) -> str:
+    return ""
+
+
+@tool(kind="keyed")
+async def pay(key: str, order: int) -> str:
+    return ""
+
+
+@pytest.mark.parametrize(("label", "first"), [(add_note, "connection"), (pay, "key")])
+def test_the_model_never_hears_about_what_latch_hands_over(label: Tool, first: str) -> None:
+    assert list(label.arguments.model_fields) == ["order"]
+    assert label.check({"order": 1042}) == {"order": 1042}
+    with pytest.raises(WrongRequest, match=f"{first}: Extra inputs are not permitted"):
+        label.check({"order": 1042, first: "mine"})
+
+
+@pytest.mark.parametrize(
+    ("kind", "begins"), [("local", "`connection: AsyncConnection`"), ("keyed", "`key: str`")]
+)
+def test_what_latch_hands_over_comes_first(kind: Any, begins: str) -> None:
+    async def last(order: int, connection: AsyncConnection, key: str) -> str:
         return ""
 
-    assert list(add_note.arguments.model_fields) == ["order"]
-    assert add_note.check({"order": 1042}) == {"order": 1042}
-    with pytest.raises(WrongRequest, match="connection: Extra inputs are not permitted"):
-        add_note.check({"order": 1042, "connection": "mine"})
-
-
-def test_a_local_tool_gets_the_connection_first() -> None:
-    async def last(order: int, connection: AsyncConnection) -> str:
+    async def swapped(connection: str, key: AsyncConnection) -> str:
         return ""
 
-    async def text(connection: str) -> str:
+    async def wrong_type(key: int) -> str:
         return ""
 
-    for function in (last, text, count_mugs.function):
-        with pytest.raises(ValueError, match=f"{function.__name__} .* AsyncConnection first"):
-            tool(kind="local")(function)
+    for function in (last, swapped, wrong_type, count_mugs.function):
+        with pytest.raises(
+            ValueError, match=f"{function.__name__} is '{kind}'.* begin with {begins}"
+        ):
+            tool(kind=kind)(function)
 
 
 def test_a_lookup_tool_says_how_to_ask() -> None:
