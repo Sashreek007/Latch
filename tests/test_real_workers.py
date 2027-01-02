@@ -15,6 +15,7 @@ from psycopg import AsyncConnection
 from psycopg.conninfo import make_conninfo
 from psycopg.sql import SQL, Identifier
 
+from examples.support import tools
 from latch.cli.app import describe
 from latch.core.events import ActionSent, ActionUnsure, Event, RunStarted
 from latch.store.clock import PostgresClock
@@ -69,9 +70,18 @@ async def start_worker(database: AsyncConnection, tmp_path: Path) -> AsyncIterat
         print(worker.output.read_text())  # pytest shows this only if the test fails
 
 
-async def start_runs(database: AsyncConnection, how_many: int) -> list[UUID]:
+@pytest.fixture
+async def shop(database: AsyncConnection) -> AsyncConnection:
+    """Latch's tables, and the one that belongs to the mug shop."""
+    await database.execute((Path(tools.__file__).parent / "tables.sql").read_bytes())
+    return database
+
+
+async def start_runs(
+    database: AsyncConnection, how_many: int, agent: str = "support"
+) -> list[UUID]:
     now = await PostgresClock(database).now()
-    started = RunStarted(agent="support", task=TASK)
+    started = RunStarted(agent=agent, task=TASK)
     return [await start(database, started, now) for _ in range(how_many)]
 
 
@@ -195,6 +205,41 @@ async def test_a_worker_frozen_in_the_middle_of_a_save_blocks_nobody(
     run_ids += await start_runs(database, 1)
     await wait_until_left(database, 0)
     assert await check(database, run_ids) == 0  # it was only saving a plan
+
+
+async def check_notes(shop: AsyncConnection, run_ids: list[UUID]) -> None:
+    """Each run wrote one note and saved one event about it, and nothing was ever unsure."""
+    assert await not_done(shop) == []
+    cursor = await shop.execute("SELECT count(*) FROM notes")
+    assert await cursor.fetchone() == (len(run_ids),)
+    for run_id in run_ids:
+        events = await history(shop, run_id)
+        assert [event.type for event in events].count("action_settled") == 3
+        assert not any(isinstance(event, ActionUnsure) for event in events)
+
+
+async def test_a_worker_that_dies_after_writing_a_note_leaves_none(
+    shop: AsyncConnection, start_worker: StartWorker
+) -> None:
+    run_ids = await start_runs(shop, 3, "notes")
+    victim = await start_worker("tests.dying_notes")
+    assert await asyncio.to_thread(victim.process.wait, 20) == -signal.SIGKILL
+    cursor = await shop.execute("SELECT count(*) FROM notes")
+    assert await cursor.fetchone() == (0,)
+
+    await start_worker("tests.slow")
+    await wait_until_left(shop, 0)
+    await check_notes(shop, run_ids)
+
+
+async def test_a_note_that_takes_longer_than_the_lease_is_written_once(
+    shop: AsyncConnection, start_worker: StartWorker
+) -> None:
+    run_ids = [*await start_runs(shop, 1, "busy"), *await start_runs(shop, 1, "notes")]
+    await asyncio.gather(*[start_worker("tests.slow_notes") for _ in range(3)])
+
+    await wait_until_left(shop, 0)
+    await check_notes(shop, run_ids)
 
 
 async def test_workers_carry_on_when_postgres_is_back(

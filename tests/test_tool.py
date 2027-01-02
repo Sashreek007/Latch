@@ -4,6 +4,7 @@ from decimal import Decimal
 from typing import Any, Literal
 
 import pytest
+from psycopg import AsyncConnection
 from pydantic import JsonValue
 
 from latch.tools.tool import WrongRequest, find, tool
@@ -49,11 +50,34 @@ async def test_a_tool_still_works_like_a_function() -> None:
     assert await count_mugs() == "12"
 
 
-@pytest.mark.parametrize("kind", ["read", "local", "keyed", "blind"])
-def test_four_kinds_need_nothing_else(kind: Any) -> None:
+@pytest.mark.parametrize("kind", ["read", "keyed", "blind"])
+def test_three_kinds_need_nothing_else(kind: Any) -> None:
     assert tool(kind=kind)(count_mugs.function).kind == kind
     with pytest.raises(ValueError, match=f"count_mugs has .* its kind is '{kind}'"):
         tool(kind=kind, lookup=was_it_sent)(count_mugs.function)
+
+
+def test_the_model_never_hears_about_the_connection() -> None:
+    @tool(kind="local")
+    async def add_note(connection: AsyncConnection, order: int) -> str:
+        return ""
+
+    assert list(add_note.arguments.model_fields) == ["order"]
+    assert add_note.check({"order": 1042}) == {"order": 1042}
+    with pytest.raises(WrongRequest, match="connection: Extra inputs are not permitted"):
+        add_note.check({"order": 1042, "connection": "mine"})
+
+
+def test_a_local_tool_gets_the_connection_first() -> None:
+    async def last(order: int, connection: AsyncConnection) -> str:
+        return ""
+
+    async def text(connection: str) -> str:
+        return ""
+
+    for function in (last, text, count_mugs.function):
+        with pytest.raises(ValueError, match=f"{function.__name__} .* AsyncConnection first"):
+            tool(kind="local")(function)
 
 
 def test_a_lookup_tool_says_how_to_ask() -> None:

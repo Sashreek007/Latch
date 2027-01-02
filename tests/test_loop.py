@@ -28,7 +28,7 @@ from latch.store import runs
 from latch.store.runs import LEASE, claim, history, overview, start
 from latch.tools.tool import Kind, WrongRequest, tool
 from latch.worker.loop import Agent, take_a_turn, work
-from tests.helpers import NOON, PretendClock, after, another
+from tests.helpers import NOON, PretendClock, after, another, finish, ignore, stop
 
 LOOK_UP = UseTool(tool="look_up_order", arguments={"order": 1042})
 ANSWER = Answer(text="It was delivered.")
@@ -76,23 +76,6 @@ def crashed_after(events: int) -> list[Event]:
         return WHOLE_RUN
     lost = ActionUnsure(action_id=last.action_id, reason="It was sent, but no result was saved")
     return [*WHOLE_RUN[:events], lost, *WHOLE_RUN[events - 1 :]]  # so it's sent a second time
-
-
-def ignore(run_id: UUID, number: int, event: Event) -> None:
-    pass
-
-
-def stop(run_id: UUID, error: Exception) -> None:
-    """Most tests don't expect an error, so they have to see it."""
-    raise error
-
-
-async def finish(
-    database: AsyncConnection, clock: PretendClock, agent: Agent, lease: timedelta = LEASE
-) -> None:
-    """Works until there's nothing left to claim."""
-    while await take_a_turn(database, clock, lease, lambda name: agent, ignore, stop):
-        pass
 
 
 async def lease_ends_at(database: AsyncConnection) -> datetime | None:
@@ -330,7 +313,7 @@ async def test_any_other_error_makes_it_unsure(
     assert await history(database, run_id) == [*WHOLE_RUN[:planned], *tries, *WHOLE_RUN[planned:]]
 
 
-@pytest.mark.parametrize("kind", ["blind", "lookup", "read", "keyed", "local"])
+@pytest.mark.parametrize("kind", ["blind", "lookup", "read", "keyed"])
 async def test_only_a_read_tool_is_used_again(database: AsyncConnection, kind: Kind) -> None:
     timed_out, crashed, new = [await start_at(database, events=saved) for saved in (6, 6, 5)]
     no_reply = ActionUnsure(action_id="a2", reason="TimeoutError()")

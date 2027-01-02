@@ -101,6 +101,15 @@ async def renew(
         raise LostLease(f"Ticket {ticket} for run {run_id} is too old")
 
 
+async def lock(connection: AsyncConnection, run_id: UUID, ticket: int) -> None:
+    """Until the transaction ends, nobody can claim the run, even if the lease ends before that."""
+    cursor = await connection.execute(
+        "SELECT FROM runs WHERE id = %s AND ticket = %s FOR UPDATE", [run_id, ticket]
+    )
+    if cursor.rowcount == 0:
+        raise LostLease(f"Ticket {ticket} for run {run_id} is too old")
+
+
 async def put_back(
     connection: AsyncConnection, run_id: UUID, ticket: int, wake_at: datetime
 ) -> None:

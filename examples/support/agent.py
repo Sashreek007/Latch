@@ -1,6 +1,6 @@
-"""The mug shop's agent. Its model only follows a script, so it always looks up order 1042."""
+"""The mug shop's agents. Their models only follow a script, so they always do the same."""
 
-from examples.support.tools import look_up_order
+from examples.support.tools import add_note, look_up_order
 from latch.core.steps import Answer, UseTool
 from latch.models.scripted import ScriptedModel
 from latch.worker.loop import Agent
@@ -15,4 +15,16 @@ support = Agent(
         wait=1,
     ),
     tools=[look_up_order],
+)
+
+notes = Agent(
+    name="notes",
+    model=ScriptedModel(
+        [
+            UseTool(tool="add_note", arguments={"order": 1042, "text": "The handle is broken"}),
+            Answer(text="I wrote it down for the shop."),
+        ],
+        wait=1,
+    ),
+    tools=[add_note],
 )
