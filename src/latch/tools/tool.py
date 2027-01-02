@@ -5,13 +5,14 @@ import json
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from datetime import timedelta
-from typing import Any, get_args
+from typing import Annotated, Any, get_args
 
 from psycopg import AsyncConnection
-from pydantic import BaseModel, ValidationError, create_model
+from pydantic import AfterValidator, BaseModel, ValidationError, create_model
 
 from latch.core.actions import Found, NotFound
 from latch.core.events import Arguments
+from latch.core.money import Money, usd
 from latch.core.settle import Kind
 from latch.core.steps import MODEL
 
@@ -21,6 +22,9 @@ FIRST: dict[Kind, tuple[str, type]] = {
     "keyed": ("key", str),
     "lookup": ("key", str),
 }
+
+# The model writes an amount as text, like "8.50". The function gets it as Money.
+DOLLARS = Annotated[str, AfterValidator(usd)]
 
 type Lookup = Callable[..., Awaitable[Found | NotFound]]
 
@@ -112,6 +116,11 @@ def tool(
     return label
 
 
+def mentions_money(annotation: object) -> bool:
+    """Finds it in `Money | None` too. There, a model that writes 220 would mean 0.00022 dollars."""
+    return annotation is Money or any(mentions_money(part) for part in get_args(annotation))
+
+
 def types(function: Callable[..., object]) -> dict[str, object]:
     """The name and the type of each argument."""
     arguments = inspect.signature(function, eval_str=True).parameters.values()
@@ -133,6 +142,11 @@ def read_arguments(function: Callable[..., Awaitable[str]], kind: Kind) -> type[
         by_name = argument.kind in (argument.POSITIONAL_OR_KEYWORD, argument.KEYWORD_ONLY)
         if not by_name or argument.annotation is argument.empty:
             raise ValueError(f"{function.__name__} needs a name and a type for {argument.name}")
+        annotation = argument.annotation
+        if annotation is Money:
+            annotation = DOLLARS
+        elif mentions_money(annotation):
+            raise ValueError(f"{function.__name__} can only use Money alone, for {argument.name}")
         default = ... if argument.default is argument.empty else argument.default
-        fields[argument.name] = (argument.annotation, default)
+        fields[argument.name] = (annotation, default)
     return create_model(function.__name__, __config__={"extra": "forbid"}, **fields)

@@ -24,6 +24,7 @@ from latch.core.events import (
     RunStarted,
     RunWaiting,
 )
+from latch.core.money import Money
 from latch.core.person import go_on
 from latch.core.steps import MODEL, Answer, UseTool
 from latch.models.scripted import ScriptedModel
@@ -32,7 +33,7 @@ from latch.worker.loop import Agent
 from tests.helpers import NOON, PretendClock, after, another, running, work_for
 
 STARTED = RunStarted(agent="refunds", task="My mug arrived broken")
-REFUND = UseTool(tool="refund", arguments={"order": 1042, "dollars": 8})
+REFUND = UseTool(tool="refund", arguments={"order": 1042, "amount": "8.00"})
 ANSWER = Answer(text="You get your $8 back.")
 SENT = ActionSent(action_id="a2", key_until=NOON + timedelta(hours=23))  # also the second time
 BEFORE: list[Event] = [
@@ -91,11 +92,11 @@ async def test_a_lost_reply_is_only_one_refund(
     runs = [await history(database, run_id) for run_id in run_ids]
     lost, fine = sorted(runs, key=len, reverse=True)
     timeout = unsure("ReadTimeout('')")
-    assert lost == [*BEFORE, timeout, SENT, settled("Refund r1: $8 for order 1042"), *AFTER]
-    assert fine == [*BEFORE, settled("Refund r2: $8 for order 1042"), *AFTER]
+    assert lost == [*BEFORE, timeout, SENT, settled("Refund r1: $8.00 for order 1042"), *AFTER]
+    assert fine == [*BEFORE, settled("Refund r2: $8.00 for order 1042"), *AFTER]
     assert payments.get("/").json() == [  # one for each run, because the keys are different
-        {"id": "r1", "order": 1042, "dollars": 8},
-        {"id": "r2", "order": 1042, "dollars": 8},
+        {"id": "r1", "order": 1042, "amount": "8.00"},
+        {"id": "r2", "order": 1042, "amount": "8.00"},
     ]
 
 
@@ -105,8 +106,8 @@ async def test_a_crash_is_only_one_refund(
     run_id = await start(database, STARTED, NOON)
     clock = PretendClock()
 
-    async def crashes_after_the_refund(key: str, order: int, dollars: int) -> str:
-        await refund(key, order, dollars)
+    async def crashes_after_the_refund(key: str, order: int, amount: Money) -> str:
+        await refund(key, order, amount)
         raise SystemExit
 
     with pytest.raises(SystemExit):
@@ -116,7 +117,7 @@ async def test_a_crash_is_only_one_refund(
 
     lost = unsure("It was sent, but no result was saved")
     assert await history(database, run_id) == [
-        *BEFORE, lost, SENT, settled("Refund r1: $8 for order 1042"), *AFTER
+        *BEFORE, lost, SENT, settled("Refund r1: $8.00 for order 1042"), *AFTER
     ]  # fmt: skip
     assert len(payments.get("/").json()) == 1
 
@@ -125,7 +126,7 @@ async def test_each_action_has_its_own_key(database: AsyncConnection) -> None:
     run_ids = [await start(database, STARTED, NOON) for _ in range(2)]
     keys: list[str] = []
 
-    async def breaks_often(key: str, order: int, dollars: int) -> str:
+    async def breaks_often(key: str, order: int, amount: Money) -> str:
         keys.append(key)
         if keys.count(key) < 3:
             raise TimeoutError
@@ -144,7 +145,7 @@ async def test_a_later_try_cant_speak_for_the_first(database: AsyncConnection) -
     run_id = await start_at(database, events=5)
     answers = [DidNotHappen("No line"), TimeoutError(), DidNotHappen("No line"), "Refunded"]
 
-    async def each_time_different(key: str, order: int, dollars: int) -> str:
+    async def each_time_different(key: str, order: int, amount: Money) -> str:
         answer = answers.pop(0)
         if isinstance(answer, Exception):
             raise answer
@@ -173,7 +174,7 @@ async def test_the_service_may_refuse_a_later_try(
     database: AsyncConnection, payments: httpx.Client
 ) -> None:
     payments.post("/lose-next-reply")
-    cash = UseTool(tool="refund", arguments={"order": 1044, "dollars": 8})
+    cash = UseTool(tool="refund", arguments={"order": 1044, "amount": "8.00"})
     agent = replace(new_agent(), model=ScriptedModel([cash, ANSWER]))
     run_id = await start(database, STARTED, NOON)
     await work_for(120, database, PretendClock(), agent)
@@ -209,7 +210,7 @@ async def test_an_old_key_is_never_sent_again(database: AsyncConnection, crash: 
             await append(database, run_id, 0, unsure("TimeoutError()"), "ready")
     used: list[str] = []
 
-    async def counts(key: str, order: int, dollars: int) -> str:
+    async def counts(key: str, order: int, amount: Money) -> str:
         used.append(key)
         return "Refunded"
 
@@ -231,7 +232,7 @@ async def test_a_new_action_gets_a_new_key_time(database: AsyncConnection) -> No
     run_id = await start(database, STARTED, NOON)
     clock = PretendClock()
 
-    async def takes_a_day(key: str, order: int, dollars: int) -> str:
+    async def takes_a_day(key: str, order: int, amount: Money) -> str:
         clock.advance(24 * 3600)
         return "Refunded"
 
@@ -252,9 +253,9 @@ async def test_five_more_tries_still_have_the_same_key(
     keys: list[str] = []
     lost = 9
 
-    async def loses_replies(key: str, order: int, dollars: int) -> str:
+    async def loses_replies(key: str, order: int, amount: Money) -> str:
         keys.append(key)
-        result = await refund(key, order, dollars)
+        result = await refund(key, order, amount)
         if len(keys) <= lost:
             raise TimeoutError
         return result

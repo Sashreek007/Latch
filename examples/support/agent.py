@@ -39,7 +39,7 @@ refunds = Agent(
     name="refunds",
     model=ScriptedModel(
         [
-            UseTool(tool="refund", arguments={"order": 1042, "dollars": 8}),
+            UseTool(tool="refund", arguments={"order": 1042, "amount": "8.00"}),
             Answer(text="You get your $8 back."),
         ],
         wait=1,
@@ -77,7 +77,7 @@ everything = Agent(
         [
             UseTool(tool="look_up_order", arguments={"order": 1042}),
             UseTool(tool="add_note", arguments={"order": 1042, "text": "The handle is broken"}),
-            UseTool(tool="refund", arguments={"order": 1042, "dollars": 8}),
+            UseTool(tool="refund", arguments={"order": 1042, "amount": "8.00"}),
             UseTool(tool="ship_replacement", arguments={"order": 1042}),
             UseTool(tool="send_email", arguments={"order": 1042, "text": "Sorry for the mug!"}),
             Answer(text="You get your $8 back, and a new mug is on its way."),

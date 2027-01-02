@@ -8,6 +8,7 @@ import httpx
 from psycopg import AsyncConnection
 
 from latch.core.actions import DidNotHappen, Found, NotFound, Refused
+from latch.core.money import Money, in_dollars
 from latch.tools.tool import tool
 
 ORDERS = {
@@ -52,12 +53,12 @@ async def add_note(connection: AsyncConnection, order: int, text: str) -> str:
 
 # The service remembers keys for 24 hours. An hour less, so that no try arrives too late.
 @tool(kind="keyed", key_lifetime=timedelta(hours=23))
-async def refund(key: str, order: int, dollars: int) -> str:
+async def refund(key: str, order: int, amount: Money) -> str:
     """Give a customer their money back."""
-    asked = {"order": order, "dollars": dollars}
+    asked = {"order": order, "amount": in_dollars(amount)}
     headers = {"Idempotency-Key": key}
     done = await call("POST", f"{PAYMENTS}/refunds", json=asked, headers=headers)
-    return f"Refund {done['id']}: ${dollars} for order {order}"
+    return f"Refund {done['id']}: ${in_dollars(amount)} for order {order}"
 
 
 async def find_parcel(key: str, order: int) -> Found | NotFound:

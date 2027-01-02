@@ -30,17 +30,17 @@ class Payments(Service):
             print(f"Again:  order {body['order']}, so nothing happens", flush=True)
             return reply
 
-        reply = self.refund(body["order"], body["dollars"])
+        reply = self.refund(body["order"], body["amount"])
         self.replies[key] = body, reply
         return reply
 
-    def refund(self, order: int, dollars: int) -> Reply:
+    def refund(self, order: int, amount: str) -> Reply:
         if order in PAID_IN_CASH:
             print(f"No:     order {order} was paid in cash", flush=True)
             return 402, {"error": f"Order {order} was paid in cash"}
-        refund = {"id": f"r{len(self.record) + 1}", "order": order, "dollars": dollars}
+        refund = {"id": f"r{len(self.record) + 1}", "order": order, "amount": amount}
         self.record.append(refund)
-        print(f"Refund: ${dollars} for order {order}", flush=True)
+        print(f"Refund: ${amount} for order {order}", flush=True)
         return 200, refund
 
 

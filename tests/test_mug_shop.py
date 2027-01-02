@@ -84,7 +84,7 @@ async def test_everything_happens_once(
     assert [event.result for event in settled[1::2]] == [
         "One blue mug, delivered",
         "Noted for order 1042",
-        "Refund r1: $8 for order 1042",
+        "Refund r1: $8.00 for order 1042",
         "Parcel p1: a new mug for order 1042",
         "A person looked, and it happened",
     ]
