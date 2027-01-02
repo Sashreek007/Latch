@@ -16,6 +16,7 @@ from latch.core.events import (
 )
 from latch.core.person import NoQuestion, answer, can_answer, can_go_on, go_on
 from latch.core.state import RunState, apply, fold
+from latch.core.steps import MODEL
 
 EMAIL = ActionPlanned(action_id="a1", tool="send_email", arguments={"order": 1042})
 UNSURE = [
@@ -64,6 +65,18 @@ def test_without_a_question_there_is_no_answer(state: RunState, where: str) -> N
     assert not can_answer(state)
     with pytest.raises(NoQuestion, match=f"It's {where}"):
         answer(state, happened=True)
+
+
+def test_nobody_can_answer_for_the_model() -> None:
+    """The run needs what the model said, and not only that it said something."""
+    ask = ActionPlanned(action_id="a1", tool=MODEL, arguments={})
+    lost = [ActionSent(action_id="a1"), ActionUnsure(action_id="a1", reason="TimeoutError()")]
+    state = fold([STARTED, ask, *lost * 5, RunWaiting(reason="It failed 5 times")])
+
+    assert not can_answer(state)
+    with pytest.raises(NoQuestion):
+        answer(state, happened=True)
+    assert go_on(state) == GO_ON
 
 
 STARTED = UNSURE[0]

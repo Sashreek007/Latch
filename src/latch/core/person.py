@@ -3,6 +3,7 @@
 from latch.core.events import ActionSettled, Event, PersonDecided
 from latch.core.retry import MAX_TRIES
 from latch.core.state import RunState
+from latch.core.steps import MODEL
 
 
 class NoQuestion(Exception):
@@ -10,7 +11,12 @@ class NoQuestion(Exception):
 
 
 def can_answer(state: RunState) -> bool:
-    """Nobody knows if the last action happened, so a person has to find out."""
+    """Nobody knows if the last action happened, so a person has to find out.
+
+    Not if it was a question to the model. Then a yes wouldn't help, because the reply is lost.
+    """
+    if state.open_action is None or state.open_action.tool == MODEL:
+        return False
     return state.status == "waiting" and state.action_status == "unsure"
 
 
