@@ -73,7 +73,7 @@ jobs:
       - name: Start Postgres
         run: docker compose up --wait
       - name: The demo from the README
-        run: scripts/demo.sh
+        run: scripts/demo.sh && ! pgrep -fl "latch work" # and no worker stays behind
       - name: Is each version built well?
         run: uv run --group compare pytest tests/test_compare.py
       - name: The same crash for every version, twice
