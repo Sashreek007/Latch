@@ -7,6 +7,7 @@ import pytest
 from psycopg import AsyncConnection
 from psycopg.sql import SQL, Identifier
 
+from latch.store.check import check
 from latch.store.database import LOCAL
 from latch.store.migrate import migrate
 
@@ -23,7 +24,18 @@ async def connection() -> AsyncIterator[AsyncConnection]:
 
 
 @pytest.fixture
-async def database(connection: AsyncConnection) -> AsyncConnection:
-    """The same connection, but the database has Latch's tables."""
+async def database(
+    connection: AsyncConnection, request: pytest.FixtureRequest
+) -> AsyncIterator[AsyncConnection]:
+    """The same connection, but the database has Latch's tables.
+
+    After the test, each run's tables have to fit its events, unless the test is marked with
+    `tables_by_hand`.
+    """
     await migrate(connection)
-    return connection
+    yield connection
+    if request.node.get_closest_marker("tables_by_hand"):  # pyright: ignore[reportUnknownMemberType]
+        return
+    cursor = await connection.execute("SELECT id FROM runs")
+    for (run_id,) in await cursor.fetchall():
+        assert await check(connection, run_id) == []

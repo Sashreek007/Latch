@@ -19,7 +19,13 @@ class DidNotHappen(Exception):
 
 
 class Refused(Exception):
-    """A tool raises this if the service clearly said no. The model reads the message."""
+    """A tool raises this if the service clearly said no. The model reads the message.
+
+    It has to be a no for good. If the service knows keys, it has to keep this answer for the key,
+    just like a yes. Otherwise an earlier try, which is still on its way, could get a yes later.
+    "Another request with this key is running" (409) is no such answer, and "log in first" isn't
+    either. Those are errors, so let them be errors.
+    """
 
 
 class TryLater(Exception):

@@ -730,6 +730,7 @@ async def test_two_runs_dont_come_back_at_the_same_moment(database: AsyncConnect
     assert after(1) <= min(wakes) and max(wakes) <= after(1.5)
 
 
+@pytest.mark.tables_by_hand
 async def test_a_run_from_a_newer_latch_is_left_alone(database: AsyncConnection) -> None:
     newer = await start(database, STARTED, NOON)
     good = await start(database, STARTED, after(1))

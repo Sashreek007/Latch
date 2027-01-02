@@ -15,10 +15,14 @@ dependencies = [
 
 [project.scripts]
 latch = "latch.cli.app:app"
+latch-lab = "crashlab.cli:app"
 
 [build-system]
 requires = ["uv_build>=0.9.3,<0.10"]
 build-backend = "uv_build"
+
+[tool.uv.build-backend]
+module-name = ["latch", "crashlab"]
 
 [dependency-groups]
 dev = [
@@ -50,10 +54,12 @@ typeCheckingMode = "strict"
 asyncio_mode = "auto" # lets a test be an async function
 asyncio_default_fixture_loop_scope = "function" # every test starts fresh
 testpaths = ["tests"]
+markers = ["tables_by_hand: changes the tables in a way that Latch never would"]
+strict_markers = true
 pythonpath = ["."] # lets a test import from examples
 
 [tool.importlinter]
-root_package = "latch"
+root_packages = ["latch", "crashlab"]
 include_external_packages = true
 
 [[tool.importlinter.contracts]]
@@ -73,6 +79,12 @@ name = "core never touches the database, the network or the clock"
 type = "forbidden"
 source_modules = ["latch.core"]
 forbidden_modules = ["psycopg", "asyncio", "socket", "time", "anthropic"]
+
+[[tool.importlinter.contracts]]
+name = "Latch doesn't know that there's a lab"
+type = "forbidden"
+source_modules = ["latch"]
+forbidden_modules = ["crashlab"]
 
 [[tool.importlinter.contracts]]
 name = "Only models/claude.py knows Claude's library"

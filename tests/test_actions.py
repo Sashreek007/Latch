@@ -41,6 +41,7 @@ async def actions(database: AsyncConnection, run_id: UUID) -> list[tuple[str, st
     return await cursor.fetchall()
 
 
+@pytest.mark.tables_by_hand
 async def test_only_six_moves_are_allowed(database: AsyncConnection) -> None:
     run_id, other = [await start(database, STARTED, NOON) for _ in range(2)]
     pairs = list(product(MOVES, MOVES))

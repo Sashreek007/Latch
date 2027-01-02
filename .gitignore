@@ -8,4 +8,7 @@ __pycache__/
 # Personal learning notes. Kept local, never committed.
 learning/
 
+# Drafts for the web page. They live in another folder, and never belong here.
+mockups/
+
 .DS_Store
