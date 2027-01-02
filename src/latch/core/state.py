@@ -13,6 +13,7 @@ from latch.core.events import (
     ActionUnsure,
     Event,
     Outcome,
+    PersonDecided,
     RunFinished,
     RunStarted,
     RunStopped,
@@ -33,6 +34,7 @@ class RunState:
     key_until: datetime | None = None  # how long the service remembers the last action's key
     certain_at: datetime | None = None  # when the last action can't arrive any more
     steps: int = 0  # how many actions have ended
+    steps_before: int = 0  # how many of them had ended when a person helped the last time
     last_tool: str | None = None  # the tool of the last action that ended
     last_outcome: Outcome | None = None
     last_result: str | None = None
@@ -67,6 +69,8 @@ def apply(state: RunState, event: Event) -> RunState:
             )
         case RunWaiting():
             return replace(state, status="waiting")
+        case PersonDecided():
+            return replace(state, status="ready", failed_tries=0, steps_before=state.steps)
         case RunFinished():
             return replace(state, status="done")
         case RunStopped():

@@ -10,6 +10,7 @@ from latch.core.events import (
     ActionSettled,
     ActionUnsure,
     Event,
+    PersonDecided,
     RunFinished,
     RunStarted,
     RunStopped,
@@ -31,6 +32,8 @@ EVENTS = [
     ActionUnsure(action_id="a1", reason="TimeoutError()"),
     TryFailed(reason="ValueError()"),
     RunWaiting(reason="It failed 5 times"),
+    PersonDecided(decision="did_not_happen"),
+    PersonDecided(decision="go_on"),
     RunFinished(answer=""),
     RunStopped(reason="It wasn't finished"),
 ]

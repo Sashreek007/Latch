@@ -7,7 +7,7 @@ from typing import Any
 import httpx
 from psycopg import AsyncConnection
 
-from latch.core.actions import Found, NotFound, Refused
+from latch.core.actions import DidNotHappen, Found, NotFound, Refused
 from latch.tools.tool import tool
 
 ORDERS = {
@@ -18,6 +18,7 @@ ORDERS = {
 # Each of these is a program of its own. They're in examples/services.
 PAYMENTS = os.environ.get("PAYMENTS_URL") or "http://127.0.0.1:8001"
 WAREHOUSE = os.environ.get("WAREHOUSE_URL") or "http://127.0.0.1:8002"
+EMAILS = os.environ.get("EMAILS_URL") or "http://127.0.0.1:8003"
 
 TIMEOUT = 5  # seconds. After that we stop waiting, and then nobody knows if it happened.
 
@@ -74,3 +75,14 @@ async def ship_replacement(key: str, order: int) -> str:
     asked = {"order": order, "reference": key}
     parcel = await call("POST", f"{WAREHOUSE}/shipments", json=asked)
     return f"Parcel {parcel['id']}: a new mug for order {order}"
+
+
+@tool(kind="blind")
+async def send_email(order: int, text: str) -> str:
+    """Write an email to the customer of an order."""
+    try:
+        email = await call("POST", f"{EMAILS}/emails", json={"order": order, "text": text})
+    except (httpx.ConnectError, httpx.ConnectTimeout) as error:
+        # It didn't even get a line, so this is certain. That way, no person has to look.
+        raise DidNotHappen("The email service can't be reached at the moment") from error
+    return f"Email {email['id']} to the customer of order {order}"

@@ -24,9 +24,10 @@ from latch.core.events import (
     RunStarted,
     RunWaiting,
 )
+from latch.core.person import go_on
 from latch.core.steps import MODEL, Answer, UseTool
 from latch.models.scripted import ScriptedModel
-from latch.store.runs import append, history, start
+from latch.store.runs import append, decide, history, start
 from latch.worker.loop import Agent
 from tests.helpers import NOON, PretendClock, after, another, running, work_for
 
@@ -240,3 +241,31 @@ async def test_a_new_action_gets_a_new_key_time(database: AsyncConnection) -> No
     sent = [e for e in await history(database, run_id) if isinstance(e, ActionSent)]
     later = SENT.model_copy(update={"action_id": "a4", "key_until": after((24 + 23) * 3600)})
     assert [event for event in sent if event.key_until] == [SENT, later]
+
+
+async def test_five_more_tries_still_have_the_same_key(
+    database: AsyncConnection, payments: httpx.Client
+) -> None:
+    """The service did it the first time, but its replies got lost."""
+    run_id = await start(database, STARTED, NOON)
+    clock = PretendClock()
+    keys: list[str] = []
+    lost = 9
+
+    async def loses_replies(key: str, order: int, dollars: int) -> str:
+        keys.append(key)
+        result = await refund(key, order, dollars)
+        if len(keys) <= lost:
+            raise TimeoutError
+        return result
+
+    await work_for(60, database, clock, new_agent(loses_replies))
+    assert len(keys) == 5
+    await decide(database, run_id, clock.time, go_on)
+    await work_for(60, database, clock, new_agent(loses_replies))
+
+    assert keys == [f"{run_id}-a2"] * 10
+    events = await history(database, run_id)
+    assert events[-1] == AFTER[-1]
+    assert events.count(SENT) == 10  # the key's time still begins with the first try
+    assert len(payments.get("/").json()) == 1

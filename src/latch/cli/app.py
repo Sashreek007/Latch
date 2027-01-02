@@ -4,8 +4,9 @@ import asyncio
 import importlib
 import os
 import sys
-from collections.abc import Coroutine
+from collections.abc import Callable, Coroutine, Sequence
 from datetime import timedelta
+from enum import StrEnum
 from importlib import metadata
 from typing import Annotated, Any, NoReturn
 from uuid import UUID
@@ -20,18 +21,22 @@ from latch.core.events import (
     ActionSettled,
     ActionUnsure,
     Event,
+    PersonDecided,
     RunFinished,
     RunStarted,
     RunStopped,
     RunWaiting,
     TryFailed,
 )
+from latch.core.person import NoQuestion, answer, can_answer, can_go_on, go_on
+from latch.core.state import RunState, fold
 from latch.store.clock import PostgresClock
 from latch.store.database import connect, connect_again
 from latch.store.migrate import migrate, new_files
-from latch.store.runs import LEASE, history, overview, start
+from latch.store.runs import LEASE, decide, history, overview, start
 from latch.worker.loop import Agent, work
 
+STUCK = ("waiting", "stopped")  # these runs need a person
 MIGRATE = "Latch's tables are missing or too old. Type `latch migrate` first."
 
 app = typer.Typer(no_args_is_help=True, add_completion=False)
@@ -144,6 +149,64 @@ def list_runs() -> None:
     run(command())
 
 
+@app.command("waiting")
+def list_runs_that_need_a_person() -> None:
+    """List the runs that can't go on without a person, and why."""
+
+    async def command() -> None:
+        async with await connect() as connection:
+            runs = await overview(connection, await PostgresClock(connection).now())
+            stuck = [(run_id, agent) for run_id, agent, _, place in runs if place in STUCK]
+            for run_id, agent in stuck:
+                events = await history(connection, run_id)
+                last = events[-1]
+                assert isinstance(last, RunWaiting | RunStopped)
+                typer.echo(f"{run_id}  {agent:12}  {last.reason}")
+                state = fold(events)
+                action = state.open_action
+                if action is not None:
+                    typer.echo(f"  {action.tool} {action.arguments}")
+                if can_answer(state):
+                    typer.echo(f"  Find out, then: latch answer {run_id} happened")
+                    typer.echo(f"              or: latch answer {run_id} did-not-happen")
+                if can_go_on(state):
+                    typer.echo(f"  To try again:   latch continue {run_id}")
+        typer.echo(f"{len(stuck)} of {len(runs)} need a person")
+
+    run(command())
+
+
+class Answer(StrEnum):
+    happened = "happened"
+    did_not_happen = "did-not-happen"
+
+
+@app.command("answer")
+def answer_a_run(run_id: UUID, what: Answer) -> None:
+    """Say if the run's last action happened, after you've found out. Then the run goes on."""
+    help_a_run(run_id, lambda state: answer(state, what is Answer.happened))
+
+
+@app.command("continue")
+def continue_a_run(run_id: UUID) -> None:
+    """Let a run go on that was stopped, or that had five errors in a row."""
+    help_a_run(run_id, go_on)
+
+
+def help_a_run(run_id: UUID, choose: Callable[[RunState], Sequence[Event]]) -> None:
+    async def command() -> None:
+        async with await connect() as connection:
+            now = await PostgresClock(connection).now()
+            try:
+                saved = await decide(connection, run_id, now, choose)
+            except (LookupError, NoQuestion) as error:
+                fail(str(error))
+        for number, event in saved:
+            typer.echo(describe(number, event))
+
+    run(command())
+
+
 @app.command("show")
 def show_a_run(run_id: UUID) -> None:
     """Print everything that happened in a run."""
@@ -219,10 +282,12 @@ def describe(number: int, event: Event) -> str:
             text = ""
         case ActionSettled(outcome=outcome, result=result):
             text = f"{outcome}: {result!r}"
-        case ActionUnsure(reason=reason) | TryFailed(reason=reason) | RunWaiting(reason=reason):
+        case ActionUnsure(reason=reason) | TryFailed(reason=reason):
             text = reason
+        case RunWaiting(reason=reason) | RunStopped(reason=reason):
+            text = reason
+        case PersonDecided(decision=decision):
+            text = decision
         case RunFinished(answer=answer):
             text = f"{answer!r}"
-        case RunStopped(reason=reason):
-            text = reason
     return f"{number:3}  {event.type:14}  {text}".rstrip()

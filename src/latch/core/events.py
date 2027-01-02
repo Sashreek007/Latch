@@ -91,6 +91,13 @@ class RunWaiting(BaseModel, frozen=True, extra="forbid"):
     reason: Text
 
 
+class PersonDecided(BaseModel, frozen=True, extra="forbid"):
+    """A person has helped, so the run can go on."""
+
+    type: Literal["person_decided"] = "person_decided"
+    decision: Literal["happened", "did_not_happen", "go_on"]
+
+
 class RunFinished(BaseModel, frozen=True, extra="forbid"):
     type: Literal["run_finished"] = "run_finished"
     answer: Text
@@ -112,6 +119,7 @@ Event = (
     | ActionUnsure
     | TryFailed
     | RunWaiting
+    | PersonDecided
     | RunFinished
     | RunStopped
 )

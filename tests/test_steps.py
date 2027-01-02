@@ -109,7 +109,11 @@ AFTER_A_NO = replace(AFTER_THE_MODEL, last_outcome="refused")
 def test_a_run_is_stopped_after_50_steps(before: RunState) -> None:
     assert isinstance(next_step(replace(before, steps=49)), Plan)
     assert next_step(replace(before, steps=50)) == Stop("It wasn't finished after 50 steps")
-    assert next_step(replace(before, steps=51)) == Stop("It wasn't finished after 50 steps")
+    assert next_step(replace(before, steps=51)) == Stop("It wasn't finished after 51 steps")
+
+    helped = replace(before, steps_before=51)  # a person lets it go on
+    assert isinstance(next_step(replace(helped, steps=100)), Plan)
+    assert next_step(replace(helped, steps=101)) == Stop("It wasn't finished after 101 steps")
 
 
 def test_the_last_step_still_counts() -> None:

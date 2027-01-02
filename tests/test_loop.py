@@ -26,6 +26,7 @@ from latch.core.events import (
     RunWaiting,
     TryFailed,
 )
+from latch.core.person import go_on
 from latch.core.settle import Kind
 from latch.core.state import Status
 from latch.core.steps import MODEL, Answer, UseTool
@@ -382,6 +383,36 @@ async def test_a_run_that_goes_in_circles_is_stopped(database: AsyncConnection) 
         (circles, "circles", 152, "stopped"),  # 50 times planned, sent and settled
         (good, "support", 11, "done"),
     ]
+
+
+async def test_a_run_gets_50_more_steps_from_a_person(database: AsyncConnection) -> None:
+    """Two steps for each time it looks: asking the model, and using the tool."""
+    short, long = [await start(database, STARTED, NOON) for _ in range(2)]
+    agents = {
+        short: replace(new_agent(), model=ScriptedModel([LOOK_UP] * 30 + [ANSWER])),
+        long: replace(new_agent(), model=ScriptedModel([LOOK_UP] * 99)),
+    }
+    for run_id in (short, long):
+        await database.execute("UPDATE runs SET agent = %s WHERE id = %s", [str(run_id), run_id])
+
+    async def work() -> list[str]:
+        """Until nobody has anything to do. Then it returns where the two runs are."""
+        by_name = {str(run_id): agent for run_id, agent in agents.items()}
+        clock = PretendClock()
+        while await take_a_turn(database, clock, LEASE, by_name.__getitem__, ignore, stop):
+            pass
+        return [place for *_, place in await overview(database, NOON)]
+
+    assert await work() == ["stopped", "stopped"]
+    for run_id in (long, short):
+        await runs.decide(database, run_id, NOON, go_on)
+    assert await work() == ["done", "stopped"]
+
+    finished, stopped = await history(database, short), await history(database, long)
+    assert finished[-1] == WHOLE_RUN[-1]
+    assert sum(isinstance(event, ActionSettled) for event in finished) == 61
+    assert sum(isinstance(event, ActionSettled) for event in stopped) == 100
+    assert stopped[-1] == RunStopped(reason="It wasn't finished after 100 steps")
 
 
 async def test_every_run_gets_its_own_agent(database: AsyncConnection) -> None:
