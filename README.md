@@ -72,7 +72,7 @@ Each action is saved before it's sent, and again when there's a result. A worker
 
 ## How I know that it works
 
-**A crash lab.** It stops a worker at every place where that could matter: before and after each save, and before and after each request. It dies there, or freezes and wakes up later. 18,348 small cases run each night, and after each one, five promises are checked:
+**A crash lab.** It stops a worker at every place where that could matter: before and after each save, and before and after each request. It dies there, or freezes and wakes up later, or a person cancels the run at that moment. 39,168 small cases run each night, and after each one, five promises are checked:
 
 1. Nothing is silently done twice.
 2. Nothing is silently lost.
@@ -80,12 +80,12 @@ Each action is saved before it's sent, and again when there's a result. A worker
 4. Never more is spent than the budget allows.
 5. Nothing risky happens without a yes.
 
-18,293 of them keep all five. The other 55 are all in one known gap, which is the first point under [What it can't do](#what-it-cant-do).
+39,099 of them keep all five. The other 69 are all in one known gap, which is the first point under [What it can't do](#what-it-cant-do).
 
-**Planted bugs.** A test that always passes is worth nothing. So there are nine bugs to plant in Latch, like a worker that saves without checking if it still has the run. The lab has to notice each of them, every night.
+**Planted bugs.** A test that always passes is worth nothing. So there are ten bugs to plant in Latch, like a worker that saves without checking if it still has the run. The lab has to notice each of them, every night.
 
 ```bash
-uv run latch-lab run --quick                                 # every place once, in about two minutes
+uv run latch-lab run --quick                                 # every place once, in two to three minutes
 uv run latch-lab run --case keyed/reply-lost/plain --bug B2  # the story of one case, with a bug
 ```
 

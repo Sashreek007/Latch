@@ -101,6 +101,8 @@ If a run has an error, for example in a tool, the worker saves it and goes on wi
 
 A run that isn't finished after 50 steps is probably going in circles, so Latch stops it. It's in that list too. `latch continue` gives a run eight more tries and 50 more steps.
 
+If nobody wants a run any more, `latch cancel` and its id end it, at any time. That takes nothing back. If something was already sent, Latch first finds out how that ended, and then the run is over. So a refund can still be paid after a cancel, but never twice.
+
 If Postgres goes away, the worker tries to connect again every second, and carries on when it's back.
 
 ## Budgets: `thrifty`
