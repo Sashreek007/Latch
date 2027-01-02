@@ -35,6 +35,7 @@ PATIENCE = 120  # seconds. Nothing should ever take this long.
 class Lane:
     folder: Path  # for what the programs print
     database: str  # its address
+    http: httpx.Client  # one for all questions. A new one each time would be slow.
     urls: dict[Task, str] = field(default_factory=dict[Task, str])
     running: list[subprocess.Popen[bytes]] = field(default_factory=list[subprocess.Popen[bytes]])
 
@@ -50,14 +51,14 @@ class Lane:
 
     def tell(self, task: Task, what: str) -> None:
         """Tells the service what goes wrong next, like `lose-next-reply`."""
-        httpx.post(f"{self.urls[task]}/{what}").raise_for_status()
+        self.http.post(f"{self.urls[task]}/{what}").raise_for_status()
 
     def on_their_way(self, task: Task) -> int:
-        return httpx.get(f"{self.urls[task]}/on-their-way").json()
+        return self.http.get(f"{self.urls[task]}/on-their-way").json()
 
     def times(self, task: Task, order: int) -> int:
         """How often the service really did it. That's from its own record."""
-        return len(httpx.get(self.urls[task], params={"order": order}).json())
+        return len(self.http.get(self.urls[task], params={"order": order}).json())
 
 
 @dataclass(frozen=True)
@@ -99,7 +100,8 @@ def own_database() -> Generator[str]:
 def open_lane() -> Generator[Lane]:
     with ExitStack() as cleanup:
         folder = Path(cleanup.enter_context(TemporaryDirectory()))
-        lane = Lane(folder, cleanup.enter_context(own_database()))
+        http = cleanup.enter_context(httpx.Client(trust_env=False))
+        lane = Lane(folder, cleanup.enter_context(own_database()), http)
         cleanup.callback(lambda: [process.kill() for process in lane.running])
         for task, service in SERVICES.items():
             command = [sys.executable, "-m", f"examples.services.{service}"]
