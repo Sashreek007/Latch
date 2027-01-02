@@ -5,6 +5,7 @@ import signal
 import socket
 import subprocess
 import sys
+import time
 from collections.abc import Generator
 from contextlib import contextmanager
 from pathlib import Path
@@ -14,7 +15,11 @@ import pytest
 from psycopg import AsyncConnection
 from psycopg.conninfo import make_conninfo
 
+from examples.support.agent import support
+from latch.store.clock import PostgresClock
 from latch.store.database import LOCAL
+from latch.store.runs import start
+from tests.helpers import TASK
 
 LATCH = Path(sys.executable).parent / "latch"
 
@@ -63,6 +68,29 @@ async def test_answers_until_ctrl_c(database: AsyncConnection) -> None:
         process.send_signal(signal.SIGINT)
         rest, _ = process.communicate(timeout=10)
     assert (process.returncode, rest) == (0, "")  # and the secret isn't in there a second time
+
+
+async def test_ctrl_c_also_ends_with_open_pages(database: AsyncConnection) -> None:
+    """Three of them follow a run. One of them doesn't even read what it gets."""
+    port = free_port()
+    run_id = await start(database, support.new_run(TASK), await PostgresClock(database).now())
+    with (
+        web(database, port) as process,
+        httpx.Client(base_url=f"http://127.0.0.1:{port}/api", trust_env=False) as client,
+    ):
+        client.get(read(process).removeprefix("Until Ctrl-C, the page is here: ").strip())
+        with (
+            client.stream("GET", f"/runs/{run_id}/events") as first,
+            client.stream("GET", f"/runs/{run_id}/events") as second,
+            client.stream("GET", f"/runs/{run_id}/events"),
+        ):
+            lines = [page.iter_lines() for page in (first, second)]
+            assert all(next(page).startswith("data: ") for page in lines)
+            begun = time.monotonic()
+            process.send_signal(signal.SIGINT)
+            rest, _ = process.communicate(timeout=10)
+            assert time.monotonic() - begun < 3
+    assert (process.returncode, rest) == (0, "")
 
 
 async def test_only_this_computer_can_reach_it(database: AsyncConnection) -> None:

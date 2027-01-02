@@ -3,8 +3,10 @@
 It calls the same functions as the command line, so there's no second set of rules.
 """
 
+import asyncio
 from collections import Counter
 from collections.abc import AsyncIterator, Callable, Mapping, Sequence
+from contextlib import suppress
 from functools import partial
 from itertools import pairwise
 from typing import Annotated
@@ -13,12 +15,13 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, FastAPI, Header, HTTPException, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+from fastapi.sse import EventSourceResponse, ServerSentEvent
 from psycopg import AsyncConnection, OperationalError
 from starlette.datastructures import MutableHeaders
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from latch.api.login import Login, Person, Session, from_this_page, signed_in
+from latch.api.login import Door, Login, Person, Session, from_this_page, signed_in
 from latch.api.login import router as login_router
 from latch.api.shapes import (
     Approve,
@@ -51,6 +54,7 @@ from latch.worker.loop import Agent
 
 PAGE = 25  # runs on one page
 LAST = 50  # answers
+EVERY = 1.0  # seconds, until a page that follows a run hears what's new
 
 # What a browser has to know about every answer: only use what's from here, don't let another
 # website show this page inside of its own, and keep nothing that the API says.
@@ -67,13 +71,19 @@ api = APIRouter(
 )
 
 
-def create_app(agents: Mapping[str, Agent], login: Login) -> FastAPI:
-    """The API. These agents can get new runs, and nobody gets in without the login."""
+def create_app(
+    agents: Mapping[str, Agent], login: Login, is_ending: Callable[[], bool] = lambda: False
+) -> FastAPI:
+    """The API. These agents can get new runs, and nobody gets in without the login.
+
+    Pages that follow a run stay connected. So they have to ask if the program wants to end.
+    """
     # No page with the documentation. It would load a program from somewhere else, and that could
     # then approve refunds.
     app = FastAPI(title="Latch", openapi_url=None)
     app.state.agents = agents
     app.state.login = login
+    app.state.is_ending = is_ending
     app.include_router(login_router)
     app.include_router(api)
     app.add_middleware(SaysMore)
@@ -208,6 +218,36 @@ async def show(connection: Connection, run_id: UUID) -> Run:
     return await look_at(connection, run_id)
 
 
+@api.get("/runs/{run_id}/events", response_class=EventSourceResponse)
+async def follow(
+    run: Annotated[Run, Depends(show)],  # so if there's no such run, the answer is still a 404
+    connection: Connection,
+    request: Request,
+    login: Door,
+    last_event_id: Annotated[int, Header(ge=0)] = 0,
+) -> AsyncIterator[ServerSentEvent]:
+    """Stays open, and sends the run again whenever something is new (P26, server push).
+
+    Each time, it only has the events that this browser hasn't got yet. Events have numbers
+    without a gap, and they never change. So if the connection breaks, the browser says the last
+    number that it has, and nothing is missing or there twice.
+    """
+    has, before = last_event_id, None
+    with suppress(OperationalError):  # then it ends, and the browser comes back and asks again
+        while True:
+            now = run.model_dump(exclude={"now", "events"})
+            if now != before or len(run.events) > has:
+                news = run.model_copy(update={"events": run.events[has:]})
+                yield ServerSentEvent(data=news, id=str(len(run.events)))
+            has, before = len(run.events), now
+            if run.where.place in ("done", "cancelled"):
+                return
+            await asyncio.sleep(EVERY)
+            if login.session(request) is None or request.app.state.is_ending():
+                return
+            run = await look_at(connection, run.id, run.events)
+
+
 @api.post("/runs/{run_id}/decision")
 async def help_a_run(
     connection: Connection, person: Person, run_id: UUID, decision: Decision
@@ -260,14 +300,18 @@ async def list_budgets(connection: Connection) -> list[budgets.Budget]:
     return await budgets.overview(connection, None)
 
 
-async def look_at(connection: AsyncConnection, run_id: UUID) -> Run:
+async def look_at(
+    connection: AsyncConnection, run_id: UUID, known: Sequence[SavedEvent] = ()
+) -> Run:
+    """Events never change. So whoever knows the first ones already doesn't read them again."""
     async with reading.one_moment(connection):
         now = await PostgresClock(connection).now()
         where = await reading.whereabouts(connection, [run_id], now)
         if run_id not in where:
             raise NoRun(f"There is no run {run_id}")
-        events = (await reading.saved_events(connection, [run_id]))[run_id]
+        news = (await reading.saved_events(connection, [run_id], after=len(known)))[run_id]
         money = await budgets.overview(connection, run_id)
+    events = [*known, *news]
     started = events[0].event
     assert isinstance(started, RunStarted)
     state = fold(each.event for each in events)
