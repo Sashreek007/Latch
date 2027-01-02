@@ -30,7 +30,7 @@ from latch.models.scripted import ScriptedModel
 from latch.store.runs import LEASE, append, claim, history, start
 from latch.tools.tool import tool
 from latch.worker.loop import Agent, take_a_turn
-from tests.helpers import NOON, PretendClock, after, another, finish, ignore, stop
+from tests.helpers import NOON, Finds, PretendClock, after, another, finish, ignore, stop
 
 STARTED = RunStarted(agent="notes", task="The handle is broken")
 ADD_NOTE = UseTool(tool="add_note", arguments={"text": "The handle is broken"})
@@ -99,7 +99,7 @@ async def test_the_note_and_the_event_appear_together(shop: AsyncConnection) -> 
                 told.append((run_ids.index(run_id), number))
 
         agent = new_agent(looks_around)
-        while await take_a_turn(shop, PretendClock(), LEASE, lambda name: agent, saved, stop):
+        while await take_a_turn(shop, PretendClock(), LEASE, {agent.name: agent}, saved, stop):
             pass
 
     assert [await history(shop, run_id) for run_id in run_ids] == [WHOLE_RUN] * 2
@@ -123,7 +123,7 @@ async def test_after_a_no_the_note_is_undone(
         raise no
 
     assert await take_a_turn(
-        shop, PretendClock(), LEASE, lambda name: new_agent(writes_then_says_no), ignore, stop
+        shop, PretendClock(), LEASE, {"notes": new_agent(writes_then_says_no)}, ignore, stop
     )
 
     settled = ActionSettled(action_id="a2", outcome=outcome, result=str(no))
@@ -175,7 +175,7 @@ async def test_nobody_overtakes_a_slow_local_tool(shop: AsyncConnection) -> None
             return await add_note(connection, text)
 
         agent = new_agent(takes_three_leases)
-        assert await take_a_turn(shop, PretendClock(), LEASE, lambda name: agent, ignore, stop)
+        assert await take_a_turn(shop, PretendClock(), LEASE, {agent.name: agent}, ignore, stop)
 
         assert used == ["The handle is broken"]
         assert await history(shop, run_id) == WHOLE_RUN[:6]
@@ -200,7 +200,8 @@ async def test_a_worker_that_lost_the_run_writes_nothing(shop: AsyncConnection) 
             claimed.append(True)
             return late
 
-        assert await take_a_turn(shop, PretendClock(), LEASE, find_agent, ignore, stop)
+        agents = Finds(find_agent, "notes")
+        assert await take_a_turn(shop, PretendClock(), LEASE, agents, ignore, stop)
 
     assert claimed == [True]
     assert used == []
@@ -269,7 +270,7 @@ async def test_a_crash_at_any_point_leaves_exactly_one_note(
             patch.setattr("latch.worker.loop.append", crashing_append)
             patch.setattr("latch.store.runs.to_json", crashing_json)
             agent = new_agent(crashes)
-            await take_a_turn(mine, PretendClock(), LEASE, lambda name: agent, saved, stop)
+            await take_a_turn(mine, PretendClock(), LEASE, {agent.name: agent}, saved, stop)
 
     async with asyncio.timeout(5):
         while await history(shop, run_id) != WHOLE_RUN[:events]:

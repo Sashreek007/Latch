@@ -1,7 +1,7 @@
 """Small things that more than one test file needs."""
 
 import asyncio
-from collections.abc import Callable, Generator
+from collections.abc import Callable, Generator, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
@@ -85,7 +85,7 @@ async def finish(
     saved: Callable[[UUID, int, Event], None] = ignore,
 ) -> None:
     """Works until there's nothing left to claim."""
-    while await take_a_turn(database, clock, lease, lambda name: agent, saved, stop):
+    while await take_a_turn(database, clock, lease, {agent.name: agent}, saved, stop):
         pass
 
 
@@ -96,6 +96,26 @@ async def work_for(
     for _ in range(seconds):
         await finish(database, clock, agent)
         clock.advance(1)
+
+
+class Finds(Mapping[str, Agent]):
+    """A table of agents that calls a function each time a worker looks one up."""
+
+    def __init__(self, find: Callable[[str], Agent], *names: str) -> None:
+        self.find, self.names = find, names
+
+    def __getitem__(self, name: str) -> Agent:
+        return self.find(name)
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self.names)
+
+    def __len__(self) -> int:
+        return len(self.names)
+
+
+def broken(name: str) -> Agent:
+    raise LookupError("Bad day")
 
 
 def with_wait(agent: Agent, seconds: float) -> Agent:

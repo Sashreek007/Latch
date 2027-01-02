@@ -49,7 +49,8 @@ def work(lines: int) -> list[str]:
     command = [Path(sys.executable).parent / "latch", "work"]
     with subprocess.Popen(command, stdout=subprocess.PIPE, text=True) as worker:
         assert worker.stdout is not None
-        assert worker.stdout.readline().startswith(f"Worker {worker.pid}. ")
+        hello = f"Worker {worker.pid}. Until Ctrl-C, it works on the runs of: support, "
+        assert worker.stdout.readline().startswith(hello)
         printed = [worker.stdout.readline().rstrip() for _ in range(lines)]
         worker.send_signal(signal.SIGINT)
         *more, empty, stopped = worker.stdout.read().splitlines()
@@ -470,18 +471,14 @@ async def test_says_when_there_is_no_such_agent(
     assert await cursor.fetchall() == []
 
 
-async def test_one_bad_run_does_not_stop_the_worker(database: AsyncConnection) -> None:
+async def test_a_worker_only_takes_runs_of_its_own_agents(database: AsyncConnection) -> None:
     clock = PostgresClock(database)
-    bad = await start(database, RunStarted(agent="gone", task=TASK), await clock.now())
-    good = await start(database, RunStarted(agent="support", task=TASK), await clock.now())
+    other = await start(database, RunStarted(agent="helper", task=TASK), await clock.now())
+    mine = await start(database, RunStarted(agent="support", task=TASK), await clock.now())
 
-    problem, *others = work(11)
-
-    assert others == [f"{str(good)[:8]}  {line}" for line in LINES[1:]]
-    reason = """LookupError("There is no agent 'gone', only: support, thrifty")"""
-    assert problem == f"{str(bad)[:8]}    2  try_failed      {reason}"
+    assert work(10) == [f"{str(mine)[:8]}  {line}" for line in LINES[1:]]
     assert sorted(await overview(database, await clock.now())) == sorted(
-        [(bad, "gone", 2, "asleep"), (good, "support", 11, "done")]
+        [(other, "helper", 1, "ready"), (mine, "support", 11, "done")]
     )
 
 

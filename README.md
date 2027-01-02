@@ -112,13 +112,23 @@ uv run latch start helper "My mug from order 1042 arrived broken. I'd like my mo
 uv run latch work
 ```
 
+Two more customers to try. Claude may refund $220, but not without you, so `latch waiting` has something for you:
+
+```bash
+uv run latch start helper "All 20 mugs of order 1045 arrived broken. I'd like all my money back."
+uv run latch start helper "My mug from order 1042 arrived broken. Please send me a new one, and write me an email when it's on its way."
+```
+
+A worker only takes the runs of agents that it knows, which are those in `LATCH_AGENTS`. All other runs stay ready for another worker.
+
 It's Claude Sonnet, unless `CLAUDE_MODEL` says `claude-opus-5-6`. If Claude says no, or its answer is cut off, the run waits for a person. What Claude is told is saved with each run, so you can edit the agent while its runs are still going.
 
 ## Working on it
 
 ```bash
 scripts/check.sh           # check the style, the types and which folder uses which
-uv run pytest              # run the tests
+uv run pytest              # run the tests. They need no sign-in.
+ASK_CLAUDE=yes uv run pytest tests/test_stories.py   # with the real Claude, for about 5 cents
 ```
 
 ## License
