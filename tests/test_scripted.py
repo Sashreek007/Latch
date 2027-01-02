@@ -4,6 +4,7 @@ import pytest
 
 from latch.core.events import ActionPlanned, ActionSettled, Event, RunStarted
 from latch.core.steps import MODEL, Answer, UseTool
+from latch.models.reply import Reply
 from latch.models.scripted import ScriptedModel
 
 LOOK_UP = UseTool(tool="look_up_order", arguments={"order": 1042})
@@ -25,12 +26,12 @@ EVENTS: list[Event] = [
 async def test_follows_the_script() -> None:
     model = ScriptedModel([LOOK_UP, ANSWER])
 
-    assert await model.ask([STARTED, ASK]) == LOOK_UP
-    assert await model.ask(EVENTS) == ANSWER
+    assert await model.ask([STARTED, ASK]) == Reply(LOOK_UP)
+    assert await model.ask(EVENTS) == Reply(ANSWER)
 
 
 async def test_a_new_one_carries_on_after_a_crash() -> None:
-    assert await ScriptedModel([LOOK_UP, ANSWER]).ask(EVENTS) == ANSWER
+    assert await ScriptedModel([LOOK_UP, ANSWER]).ask(EVENTS) == Reply(ANSWER)
 
 
 async def test_a_call_that_failed_was_no_answer() -> None:
@@ -38,7 +39,7 @@ async def test_a_call_that_failed_was_no_answer() -> None:
     asked_again = ActionPlanned(action_id="a2", tool=MODEL, arguments={})
 
     model = ScriptedModel([LOOK_UP, ANSWER])
-    assert await model.ask([STARTED, ASK, refused, asked_again]) == LOOK_UP
+    assert await model.ask([STARTED, ASK, refused, asked_again]) == Reply(LOOK_UP)
 
 
 async def test_the_same_question_gets_the_same_answer() -> None:

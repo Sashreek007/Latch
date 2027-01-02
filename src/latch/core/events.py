@@ -78,6 +78,7 @@ class ActionSettled(BaseModel, frozen=True, extra="forbid"):
     action_id: str
     outcome: Outcome
     result: Text
+    cost: Money | None = None  # None means what was held for it, if it happened
 
 
 class ActionUnsure(BaseModel, frozen=True, extra="forbid"):
@@ -95,11 +96,19 @@ class TryFailed(BaseModel, frozen=True, extra="forbid"):
     reason: Text
 
 
+class EmptyBudget(BaseModel, frozen=True, extra="forbid"):
+    """There isn't enough left in it for the next step."""
+
+    name: str
+    shared: bool  # by all runs, so it isn't only about this one
+
+
 class RunWaiting(BaseModel, frozen=True, extra="forbid"):
     """Latch can't go on by itself. Nobody works on the run until a person has helped."""
 
     type: Literal["run_waiting"] = "run_waiting"
     reason: Text
+    empty: EmptyBudget | None = None  # if it waits for money
 
 
 class PersonDecided(BaseModel, frozen=True, extra="forbid"):
@@ -107,6 +116,8 @@ class PersonDecided(BaseModel, frozen=True, extra="forbid"):
 
     type: Literal["person_decided"] = "person_decided"
     decision: Literal["happened", "did_not_happen", "go_on"]
+    budget: str | None = None  # the run may spend more from this one
+    added: Money | None = None  # so much more
 
 
 class RunFinished(BaseModel, frozen=True, extra="forbid"):

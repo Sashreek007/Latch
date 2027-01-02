@@ -29,9 +29,10 @@ from latch.core.events import (
     RunWaiting,
     TryFailed,
 )
-from latch.core.money import in_dollars
+from latch.core.money import Money, in_dollars, usd
 from latch.core.person import NoQuestion, answer, can_answer, can_go_on, go_on
 from latch.core.state import RunState, fold
+from latch.store import budgets
 from latch.store.clock import PostgresClock
 from latch.store.database import connect, connect_again
 from latch.store.migrate import migrate, new_files
@@ -81,12 +82,12 @@ def start_a_run(agent: str, task: str) -> None:
 
     async def command() -> None:
         try:
-            budgets = dict(find_agent(agent).budgets)
+            limits = dict(find_agent(agent).budgets)
         except LookupError as error:
             fail(str(error))
         async with await connect() as connection:
             now = await PostgresClock(connection).now()
-            started = RunStarted(agent=agent, task=task, budgets=budgets)
+            started = RunStarted(agent=agent, task=task, budgets=limits)
             typer.echo(await start(connection, started, now))
 
     run(command())
@@ -152,6 +153,45 @@ def list_runs() -> None:
     run(command())
 
 
+@app.command("budget")
+def share_a_budget(name: str, dollars: str) -> None:
+    """Set a limit for all runs together, for example: latch budget refunds 1000"""
+    most = read_dollars(dollars)
+
+    async def command() -> None:
+        async with await connect() as connection:
+            await budgets.share(connection, name, most)
+            shared = await budgets.overview(connection, None)
+        print_budgets([budget for budget in shared if budget.name == name])
+
+    run(command())
+
+
+@app.command("budgets")
+def list_budgets(run_id: Annotated[UUID | None, typer.Argument()] = None) -> None:
+    """List the budgets that all runs share. With a run's id, also the run's own."""
+
+    async def command() -> None:
+        async with await connect() as connection:
+            if run_id is not None:
+                try:
+                    await history(connection, run_id)
+                except LookupError as error:  # a wrong id shouldn't look like a run without limits
+                    fail(str(error))
+            print_budgets(await budgets.overview(connection, run_id))
+
+    run(command())
+
+
+def print_budgets(found: Sequence[budgets.Budget]) -> None:
+    for each in found:
+        spent, held, most = (in_dollars(money) for money in (each.spent, each.held, each.most))
+        whose = "all runs" if each.shared else "this run"
+        typer.echo(f"{each.name:12}  {whose}  ${spent} spent and ${held} held, of ${most}")
+    if not found:
+        typer.echo("No budgets")
+
+
 @app.command("waiting")
 def list_runs_that_need_a_person() -> None:
     """List the runs that can't go on without a person, and why."""
@@ -172,7 +212,11 @@ def list_runs_that_need_a_person() -> None:
                 if can_answer(state):
                     typer.echo(f"  Find out, then: latch answer {run_id} happened")
                     typer.echo(f"              or: latch answer {run_id} did-not-happen")
-                if can_go_on(state):
+                if state.empty is not None and state.empty.shared:
+                    typer.echo(f"  For all runs:   latch budget {state.empty.name} DOLLARS")
+                if state.empty is not None and not state.empty.shared:
+                    typer.echo(f"  For more money: latch continue {run_id} --add DOLLARS")
+                elif can_go_on(state):
                     typer.echo(f"  To try again:   latch continue {run_id}")
         typer.echo(f"{len(stuck)} of {len(runs)} need a person")
 
@@ -191,9 +235,13 @@ def answer_a_run(run_id: UUID, what: Answer) -> None:
 
 
 @app.command("continue")
-def continue_a_run(run_id: UUID) -> None:
-    """Let a run go on that was stopped, or that had five errors in a row."""
-    help_a_run(run_id, go_on)
+def continue_a_run(
+    run_id: UUID,
+    add: Annotated[str | None, typer.Option(help="Dollars, if the run's budget was empty.")] = None,
+) -> None:
+    """Let a run go on that was stopped, had five errors in a row, or ran out of money."""
+    more = None if add is None else read_dollars(add)
+    help_a_run(run_id, lambda state: go_on(state, more))
 
 
 def help_a_run(run_id: UUID, choose: Callable[[RunState], Sequence[Event]]) -> None:
@@ -241,6 +289,13 @@ def fail(message: str) -> NoReturn:
     raise typer.Exit(1)
 
 
+def read_dollars(text: str) -> Money:
+    try:
+        return usd(text)
+    except ValueError as error:
+        fail(str(error))
+
+
 def read_lease() -> timedelta:
     """How long a worker borrows a run, in seconds."""
     text = os.environ.get("LATCH_LEASE")
@@ -285,12 +340,16 @@ def describe(number: int, event: Event) -> str:
             text = f"holds ${in_dollars(amount)} of {budget}"
         case ActionSent():
             text = ""
-        case ActionSettled(outcome=outcome, result=result):
+        case ActionSettled(outcome=outcome, result=result, cost=cost):
             text = f"{outcome}: {result!r}"
+            if cost is not None:
+                text += f" for ${in_dollars(cost)}"
         case ActionUnsure(reason=reason) | TryFailed(reason=reason):
             text = reason
         case RunWaiting(reason=reason) | RunStopped(reason=reason):
             text = reason
+        case PersonDecided(budget=str(budget), added=int(added)):
+            text = f"go_on with ${in_dollars(Money(added))} more for {budget}"
         case PersonDecided(decision=decision):
             text = decision
         case RunFinished(answer=answer):

@@ -94,6 +94,8 @@ def next_step(state: RunState) -> Plan | Do | Doubt | Wait | Finish | Stop | Non
             return Finish(reply.text)
         plan = Plan(reply.tool, reply.arguments)
 
+    if state.too_much is not None:  # so our limits can't be trusted until somebody looks at it
+        return Wait(state.too_much)
     if state.steps - state.steps_before >= MAX_STEPS:
         return Stop(f"It wasn't finished after {state.steps} steps")
     return plan

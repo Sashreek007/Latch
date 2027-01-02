@@ -151,6 +151,14 @@ def test_every_success_gives_five_new_tries() -> None:
     assert next_step(fold(answered)) == Plan("look_up_order", {"order": 1042})
 
 
+def test_waits_if_something_was_too_expensive() -> None:
+    dear = "model cost $0.25, and only $0.10 was held"
+    for before in (AFTER_THE_MODEL, AFTER_THE_TOOL):
+        assert next_step(replace(before, too_much=dear)) == Wait(dear)
+    finished = replace(AFTER_THE_MODEL, last_result=ANSWER, too_much=dear)
+    assert isinstance(next_step(finished), Finish)  # there's nothing left to pay for
+
+
 def test_a_waiting_run_has_nothing_left_to_do() -> None:
     assert next_step(fold([STARTED, ASK, RunWaiting(reason="Nobody knows")])) is None
 

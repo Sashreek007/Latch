@@ -7,6 +7,7 @@ from latch.core.events import (
     ActionSent,
     ActionSettled,
     ActionUnsure,
+    EmptyBudget,
     PersonDecided,
     RunFinished,
     RunStarted,
@@ -14,8 +15,10 @@ from latch.core.events import (
     RunWaiting,
     TryFailed,
 )
+from latch.core.money import usd
 from latch.core.person import NoQuestion, answer, can_answer, can_go_on, go_on
 from latch.core.state import RunState, apply, fold
+from latch.core.steps import MODEL
 
 EMAIL = ActionPlanned(action_id="a1", tool="send_email", arguments={"order": 1042})
 UNSURE = [
@@ -64,6 +67,44 @@ def test_without_a_question_there_is_no_answer(state: RunState, where: str) -> N
     assert not can_answer(state)
     with pytest.raises(NoQuestion, match=f"It's {where}"):
         answer(state, happened=True)
+
+
+def test_nobody_can_answer_for_the_model() -> None:
+    """The run needs what the model said, and not only that it said something."""
+    ask = ActionPlanned(action_id="a1", tool=MODEL, arguments={})
+    lost = [ActionSent(action_id="a1"), ActionUnsure(action_id="a1", reason="TimeoutError()")]
+    state = fold([STARTED, ask, *lost * 5, RunWaiting(reason="It failed 5 times")])
+
+    assert not can_answer(state)
+    with pytest.raises(NoQuestion):
+        answer(state, happened=True)
+    assert go_on(state) == GO_ON
+
+
+SHORT = RunWaiting(reason="No money", empty=EmptyBudget(name="model", shared=False))
+ALL_SHORT = RunWaiting(reason="No money", empty=EmptyBudget(name="model", shared=True))
+
+
+def test_a_person_can_give_a_run_more_money() -> None:
+    state = fold([UNSURE[0], SHORT])
+    assert can_go_on(state)
+    more = PersonDecided(decision="go_on", budget="model", added=usd("0.50"))
+    assert go_on(state, usd("0.50")) == [more]
+    assert go_on(state) == GO_ON  # maybe the model is cheaper by now
+    assert apply(state, more) == fold([UNSURE[0]])  # the money is in a table, not in the state
+
+
+def test_shared_money_isnt_for_one_run() -> None:
+    state = fold([UNSURE[0], ALL_SHORT])
+    with pytest.raises(NoQuestion, match="Use: latch budget model DOLLARS"):
+        go_on(state, usd("0.50"))
+    assert go_on(state) == GO_ON
+
+
+def test_a_run_that_doesnt_wait_for_money_cant_get_more() -> None:
+    for waits in (RunWaiting(reason="It failed 5 times"), RunStopped(reason="50 steps")):
+        with pytest.raises(NoQuestion, match="doesn't wait for money"):
+            go_on(replace(fold([UNSURE[0], waits]), failed_tries=5), usd("0.50"))
 
 
 STARTED = UNSURE[0]

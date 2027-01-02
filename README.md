@@ -71,6 +71,21 @@ uv run latch waiting         # shows what to type, with the run's id
 
 With `latch answer` you say if it happened, and the run goes on. A run that was stopped, or that had five errors, goes on with `latch continue`. It gets five more tries and 50 more steps.
 
+An agent can say how much each of its runs may spend on what. Latch sets the money aside before anything is sent, so a crash never loses track of it. The agent `thrifty` has a pretend price for its model and a budget of 6 cents, which isn't enough for its second question:
+
+```bash
+uv run latch start thrifty "Where is order 1042?"
+uv run latch work
+uv run latch waiting         # says how much is left, and what to type
+```
+
+`latch continue` with `--add 0.50` gives the run 50 cents more. There can be a limit for all runs together too. If a run has its own budget with the same name, both count:
+
+```bash
+uv run latch budget refunds 1000
+uv run latch budgets         # with a run's id, also that run's own
+```
+
 The agent `everything` uses all five tools in one run. Start all three services, and tell each one to lose its next reply.
 
 ## Working on it

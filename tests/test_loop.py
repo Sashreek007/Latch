@@ -30,6 +30,7 @@ from latch.core.person import go_on
 from latch.core.settle import Kind
 from latch.core.state import Status
 from latch.core.steps import MODEL, Answer, UseTool
+from latch.models.reply import Reply
 from latch.models.scripted import ScriptedModel
 from latch.store import runs
 from latch.store.runs import LEASE, claim, history, overview, start
@@ -219,7 +220,7 @@ async def test_the_model_is_told_after_a_clear_no(
         return await look_up_order(order)
 
     class Model(ScriptedModel):
-        async def ask(self, events: Sequence[Event]) -> UseTool | Answer:
+        async def ask(self, events: Sequence[Event]) -> Reply:
             told.append(events[-2])  # the last event is the plan to ask the model
             return await super().ask(events)
 
@@ -242,7 +243,7 @@ async def test_the_model_is_asked_again_after_a_clear_no(
     asked: list[int] = []
 
     class Model(ScriptedModel):
-        async def ask(self, events: Sequence[Event]) -> UseTool | Answer:
+        async def ask(self, events: Sequence[Event]) -> Reply:
             asked.append(len(events))
             if len(asked) in (1, 3):
                 raise no
@@ -284,7 +285,7 @@ async def test_any_other_error_makes_it_unsure(
         return await look_up_order(order)
 
     class Model(ScriptedModel):
-        async def ask(self, events: Sequence[Event]) -> UseTool | Answer:
+        async def ask(self, events: Sequence[Event]) -> Reply:
             call("model")
             return await super().ask(events)
 
@@ -534,7 +535,7 @@ async def test_a_worker_that_wakes_up_too_late_saves_nothing(
     sent: list[str] = []
 
     class Model(ScriptedModel):
-        async def ask(self, events: Sequence[Event]) -> UseTool | Answer:
+        async def ask(self, events: Sequence[Event]) -> Reply:
             sent.append("model")
             return await super().ask(events)
 
@@ -643,7 +644,7 @@ async def test_only_tries_in_a_row_count(database: AsyncConnection) -> None:
         return await look_up_order(order)
 
     class Model(ScriptedModel):
-        async def ask(self, events: Sequence[Event]) -> UseTool | Answer:
+        async def ask(self, events: Sequence[Event]) -> Reply:
             call("model")
             return await super().ask(events)
 

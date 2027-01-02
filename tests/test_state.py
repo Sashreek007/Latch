@@ -8,13 +8,16 @@ from latch.core.events import (
     ActionSent,
     ActionSettled,
     ActionUnsure,
+    Hold,
     Outcome,
+    PersonDecided,
     RunFinished,
     RunStarted,
     RunStopped,
     RunWaiting,
     TryFailed,
 )
+from latch.core.money import Money
 from latch.core.state import RunState, apply, fold
 from tests.helpers import NOON
 
@@ -121,6 +124,22 @@ def test_the_last_try_says_when_it_cant_arrive_any_more() -> None:
 
     assert apply(planned, with_window) == replace(planned, action_status="sent", certain_at=NOON)
     assert apply(replace(planned, certain_at=NOON), SENT).certain_at is None
+
+
+TEN = Hold(budget="model", amount=Money(10))
+
+
+@pytest.mark.parametrize(("cost", "too_much"), [(None, False), (10, False), (11, True)])
+def test_remembers_if_it_was_more_than_what_was_held(cost: Money | None, too_much: bool) -> None:
+    sent = [ActionSent(action_id="a2", hold=TEN), ActionUnsure(action_id="a2", reason="?"), SENT]
+    settled = SETTLED.model_copy(update={"cost": cost})
+    state = fold([STARTED, PLANNED, *sent, settled])  # the second try uses the same money
+    reason = "refund cost $0.000011, and only $0.00001 was held"
+    assert state.too_much == (reason if too_much else None)
+
+    later = [PLANNED, SENT, SETTLED.model_copy(update={"cost": 99})]  # this one never held money
+    assert fold([STARTED, PLANNED, *sent, settled, *later]).too_much == state.too_much
+    assert apply(state, PersonDecided(decision="go_on")).too_much is None
 
 
 def test_fold_goes_through_all_the_events() -> None:

@@ -9,6 +9,7 @@ from typing import NewType
 
 Money = NewType("Money", int)
 
+NOTHING = Money(0)
 DOLLAR = 1_000_000
 CENT = 10_000
 
