@@ -12,7 +12,7 @@ from typer.testing import CliRunner
 from crashlab import cli, every
 from crashlab.case import Story, prepare
 from crashlab.cli import app, is_wrong, table
-from crashlab.every import Result, calm_cases, judge, own_database, play_one, with_trouble
+from crashlab.every import Result, calm_cases, judge, play_one, two_workers, with_trouble
 from crashlab.promises import PROMISES
 from crashlab.recipe import FATES, KINDS, TWISTS, Case, from_name
 from latch.store.database import LOCAL
@@ -85,7 +85,7 @@ async def test_trouble_at_every_place(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 async def test_the_known_gap() -> None:
-    async with own_database() as connections:
+    async with two_workers() as connections:
         for kind in ("lookup", "blind", "keyed"):
             calm = Case(kind)
             places = (await every.Play(calm, *connections).play()).places
@@ -219,7 +219,7 @@ async def test_the_database_is_gone_afterwards() -> None:
 
     names: list[str] = []
     with pytest.raises(ZeroDivisionError):
-        async with own_database() as connections:
+        async with two_workers() as connections:
             names += [connection.info.dbname for connection in connections]
             assert names[0] in await databases()
             raise ZeroDivisionError
