@@ -78,6 +78,7 @@ thrifty = Agent(
     model=replace(where_is_it, most=usd("0.05"), price=usd("0.02")),
     tools=[look_up_order],
     budgets={"model": usd("0.06")},
+    instructions="Use as few words as you can.",
 )
 
 everything = Agent(

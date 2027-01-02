@@ -41,11 +41,23 @@ MODEL = "model"
 Outcome = Literal["happened", "did_not_happen", "refused"]
 
 
+class ToolDescription(BaseModel, frozen=True, extra="forbid"):
+    """What the model is told about a tool."""
+
+    name: str
+    description: str
+    arguments: dict[str, JsonValue]  # a JSON schema, which says what the model may write
+
+
 class RunStarted(BaseModel, frozen=True, extra="forbid"):
+    """What the model is told is saved too, so it stays the same if somebody edits the agent."""
+
     type: Literal["run_started"] = "run_started"
     agent: str
     task: Text
     budgets: dict[str, Money] = {}  # the most that the run may spend, by name
+    instructions: str = ""
+    tools: list[ToolDescription] = []
 
 
 class ActionPlanned(BaseModel, frozen=True, extra="forbid", allow_inf_nan=False):

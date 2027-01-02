@@ -230,6 +230,27 @@ def test_the_model_writes_dollars_and_the_tool_gets_money() -> None:
     assert give.check({"order": 1, "amount": "8", "tip": "0.50"})["tip"] == 500_000
 
 
+def test_says_what_the_model_may_write() -> None:
+    @tool(kind="keyed", key_lifetime=timedelta(hours=1))
+    async def pay(key: str, order: int, amount: Money, note: str = "") -> str:
+        """Pay somebody.
+
+        Ask first.
+        """
+        return key
+
+    described = pay.describe()
+    assert (described.name, described.description) == ("pay", "Pay somebody.\n\nAsk first.")
+    properties = described.arguments["properties"]
+    assert isinstance(properties, dict)
+    assert list(properties) == ["order", "amount", "note"]  # the model doesn't hear about the key
+    assert described.arguments["required"] == ["order", "amount"]
+    assert described.arguments["additionalProperties"] is False
+    amount = properties["amount"]
+    assert isinstance(amount, dict)
+    assert (amount["type"], amount["description"]) == ("string", 'US dollars, like "8.50"')
+
+
 def test_a_tool_says_what_it_costs() -> None:
     pays = tool(kind="blind", spends="tips")(give_one)
     assert pays.cost(pays.check({"order": 1042, "amount": "8.50"})) == Hold(
