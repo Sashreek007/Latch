@@ -279,4 +279,4 @@ def as_tool(model: ScriptedModel, events: Sequence[Event]) -> Tool:
         return (await model.ask(events)).model_dump_json()
 
     arguments = read_arguments(ask, "read")
-    return Tool(MODEL, "read", "", arguments, ask, lookup=None, key_lifetime=None)
+    return Tool(MODEL, "read", "", arguments, ask, None, None, None)

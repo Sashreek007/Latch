@@ -10,6 +10,7 @@ from typing import Any, get_args
 from psycopg import AsyncConnection
 from pydantic import BaseModel, ValidationError, create_model
 
+from latch.core.actions import Found, NotFound
 from latch.core.events import Arguments
 from latch.core.settle import Kind
 from latch.core.steps import MODEL
@@ -18,7 +19,10 @@ from latch.core.steps import MODEL
 FIRST: dict[Kind, tuple[str, type]] = {
     "local": ("connection", AsyncConnection),
     "keyed": ("key", str),
+    "lookup": ("key", str),
 }
+
+type Lookup = Callable[..., Awaitable[Found | NotFound]]
 
 
 class WrongRequest(Exception):
@@ -32,8 +36,9 @@ class Tool:
     description: str  # the model reads this to choose a tool
     arguments: type[BaseModel]  # one field for each argument that the model chooses
     function: Callable[..., Awaitable[str]]
-    lookup: Callable[..., Awaitable[object]] | None
     key_lifetime: timedelta | None
+    lookup: Lookup | None
+    late_window: timedelta | None
 
     def __call__(self, *args: Any, **kwargs: Any) -> Awaitable[str]:
         """Makes `refund(1042)` work, as if it was still a function."""
@@ -65,12 +70,11 @@ def find(tools: Sequence[Tool], name: str) -> Tool:
 def tool(
     *,
     kind: Kind,
-    lookup: Callable[..., Awaitable[object]] | None = None,
     key_lifetime: timedelta | None = None,
+    lookup: Lookup | None = None,
+    late_window: timedelta | None = None,
 ) -> Callable[[Callable[..., Awaitable[str]]], Tool]:
     """Write `@tool(kind="read")` above a function to turn it into a tool.
-
-    The kind "lookup" also needs a lookup function, which asks the service if it happened.
 
     The first argument of a "local" tool is the connection to the database. Latch has already
     started a transaction on it, and ends it. If the tool raises an error, everything is undone.
@@ -78,6 +82,10 @@ def tool(
     The first argument of a "keyed" tool is the key. Every try of the same action gets the same
     one, so the service can tell that it's a repeat. It also needs the key's lifetime: for how long
     does the service surely remember a key?
+
+    A "lookup" tool gets a key too. Its service doesn't recognize a repeat, but it can be asked for
+    the key. That's what the lookup function does. It gets the same arguments as the tool. And the
+    late window says how long a request can be on its way, before "not found" can be believed.
     """
 
     def label(function: Callable[..., Awaitable[str]]) -> Tool:
@@ -86,19 +94,28 @@ def tool(
             raise ValueError(f"{name} can't be {kind!r}, only: {', '.join(get_args(Kind))}")
         if name == MODEL:
             raise ValueError(f"A tool can't be called {MODEL!r}, that means asking the model")
-        if kind == "lookup" and lookup is None:
-            raise ValueError(f"{name} needs a function that asks if it happened: lookup=...")
-        if kind != "lookup" and lookup is not None:
-            raise ValueError(f"{name} has a lookup function, but its kind is {kind!r}")
-        if kind == "keyed" and key_lifetime is None:
-            raise ValueError(f"{name} has to say how long a key is remembered: key_lifetime=...")
-        if kind != "keyed" and key_lifetime is not None:
-            raise ValueError(f"{name} has a key lifetime, but its kind is {kind!r}")
+        for setting, value, belongs_to in (
+            ("key_lifetime", key_lifetime, "keyed"),
+            ("lookup", lookup, "lookup"),
+            ("late_window", late_window, "lookup"),
+        ):
+            if kind == belongs_to and value is None:
+                raise ValueError(f"{name} is {kind!r}, so it needs a {setting}=...")
+            if kind != belongs_to and value is not None:
+                raise ValueError(f"{name} is {kind!r}, so it can't have a {setting}")
         description = inspect.getdoc(function) or ""
         arguments = read_arguments(function, kind)
-        return Tool(name, kind, description, arguments, function, lookup, key_lifetime)
+        if lookup is not None and types(lookup) != types(function):
+            raise ValueError(f"{lookup.__name__} needs the same arguments as {name}")
+        return Tool(name, kind, description, arguments, function, key_lifetime, lookup, late_window)
 
     return label
+
+
+def types(function: Callable[..., object]) -> dict[str, object]:
+    """The name and the type of each argument."""
+    arguments = inspect.signature(function, eval_str=True).parameters.values()
+    return {argument.name: argument.annotation for argument in arguments}
 
 
 def read_arguments(function: Callable[..., Awaitable[str]], kind: Kind) -> type[BaseModel]:

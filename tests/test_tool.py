@@ -7,6 +7,7 @@ import pytest
 from psycopg import AsyncConnection
 from pydantic import JsonValue
 
+from latch.core.actions import Found, NotFound
 from latch.tools.tool import Tool, WrongRequest, find, tool
 
 
@@ -24,8 +25,23 @@ async def count_mugs() -> str:
     return "12"
 
 
-async def was_it_sent(to: str, text: str) -> bool:
-    return True
+@tool(kind="local")
+async def add_note(connection: AsyncConnection, order: int) -> str:
+    return ""
+
+
+@tool(kind="keyed", key_lifetime=timedelta(hours=23))
+async def pay(key: str, order: int) -> str:
+    return ""
+
+
+async def was_it_sent(key: str, to: str) -> Found | NotFound:
+    return NotFound()
+
+
+@tool(kind="lookup", lookup=was_it_sent, late_window=timedelta(minutes=1))
+async def send_parcel(key: str, to: str) -> str:
+    return ""
 
 
 @tool(kind="blind")
@@ -50,33 +66,76 @@ async def test_a_tool_still_works_like_a_function() -> None:
     assert await count_mugs() == "12"
 
 
-@pytest.mark.parametrize("kind", ["read", "blind"])
-def test_two_kinds_need_nothing_else(kind: Any) -> None:
-    assert tool(kind=kind)(count_mugs.function).kind == kind
-    with pytest.raises(ValueError, match=f"count_mugs has .* its kind is '{kind}'"):
-        tool(kind=kind, lookup=was_it_sent)(count_mugs.function)
-
-
-@tool(kind="local")
-async def add_note(connection: AsyncConnection, order: int) -> str:
-    return ""
-
-
-@tool(kind="keyed", key_lifetime=timedelta(hours=23))
-async def pay(key: str, order: int) -> str:
-    return ""
-
-
-@pytest.mark.parametrize(("label", "first"), [(add_note, "connection"), (pay, "key")])
-def test_the_model_never_hears_about_what_latch_hands_over(label: Tool, first: str) -> None:
-    assert list(label.arguments.model_fields) == ["order"]
-    assert label.check({"order": 1042}) == {"order": 1042}
-    with pytest.raises(WrongRequest, match=f"{first}: Extra inputs are not permitted"):
-        label.check({"order": 1042, first: "mine"})
+SETTINGS: dict[str, Any] = {
+    "key_lifetime": timedelta(hours=23),
+    "lookup": was_it_sent,
+    "late_window": timedelta(minutes=1),
+}
 
 
 @pytest.mark.parametrize(
-    ("kind", "begins"), [("local", "`connection: AsyncConnection`"), ("keyed", "`key: str`")]
+    ("kind", "function", "needs"),
+    [
+        ("read", count_mugs, []),
+        ("blind", send_email, []),
+        ("local", add_note, []),
+        ("keyed", pay, ["key_lifetime"]),
+        ("lookup", send_parcel, ["lookup", "late_window"]),
+    ],
+)
+def test_each_kind_needs_its_own_settings(kind: Any, function: Tool, needs: list[str]) -> None:
+    right = {name: SETTINGS[name] for name in needs}
+    label = tool(kind=kind, **right)(function.function)
+    assert label.kind == kind
+    assert {name: getattr(label, name) for name in SETTINGS} == {
+        **dict.fromkeys(SETTINGS),
+        **right,
+    }
+
+    for name in SETTINGS:
+        if name in needs:
+            wrong = {other: value for other, value in right.items() if other != name}
+            problem = f"{function.name} is '{kind}', so it needs a {name}="
+        else:
+            wrong = {**right, name: SETTINGS[name]}
+            problem = f"{function.name} is '{kind}', so it can't have a {name}"
+        with pytest.raises(ValueError, match=problem):
+            tool(kind=kind, **wrong)(function.function)
+
+
+def test_a_lookup_function_gets_the_same_arguments() -> None:
+    async def other_name(key: str, who: str) -> Found | NotFound:
+        return NotFound()
+
+    async def other_type(key: str, to: int) -> Found | NotFound:
+        return NotFound()
+
+    async def one_more(key: str, to: str, day: date) -> Found | NotFound:
+        return NotFound()
+
+    for lookup in (other_name, other_type, one_more):
+        problem = f"{lookup.__name__} needs the same arguments as send_parcel"
+        with pytest.raises(ValueError, match=problem):
+            tool(kind="lookup", lookup=lookup, late_window=timedelta(1))(send_parcel.function)
+
+
+@pytest.mark.parametrize(
+    ("label", "first"), [(add_note, "connection"), (pay, "key"), (send_parcel, "key")]
+)
+def test_the_model_never_hears_about_what_latch_hands_over(label: Tool, first: str) -> None:
+    [name] = label.arguments.model_fields
+    assert name in ("order", "to")
+    with pytest.raises(WrongRequest, match=f"{first}: Extra inputs are not permitted"):
+        label.check({first: "mine"})
+
+
+@pytest.mark.parametrize(
+    ("kind", "begins"),
+    [
+        ("local", "`connection: AsyncConnection`"),
+        ("keyed", "`key: str`"),
+        ("lookup", "`key: str`"),
+    ],
 )
 def test_what_latch_hands_over_comes_first(kind: Any, begins: str) -> None:
     async def last(order: int, connection: AsyncConnection, key: str) -> str:
@@ -92,22 +151,12 @@ def test_what_latch_hands_over_comes_first(kind: Any, begins: str) -> None:
         with pytest.raises(
             ValueError, match=f"{function.__name__} is '{kind}'.* begin with {begins}"
         ):
-            tool(kind=kind, key_lifetime=timedelta(1) if kind == "keyed" else None)(function)
-
-
-def test_a_tool_with_a_key_says_how_long_it_lasts() -> None:
-    assert pay.key_lifetime == timedelta(hours=23)
-    with pytest.raises(ValueError, match="pay .* key_lifetime="):
-        tool(kind="keyed")(pay.function)
-    with pytest.raises(ValueError, match="count_mugs has a key lifetime, but its kind is 'read'"):
-        tool(kind="read", key_lifetime=timedelta(1))(count_mugs.function)
-
-
-def test_a_lookup_tool_says_how_to_ask() -> None:
-    label = tool(kind="lookup", lookup=was_it_sent)(send_email.function)
-    assert (label.kind, label.lookup) == ("lookup", was_it_sent)
-    with pytest.raises(ValueError, match="send_email .* lookup="):
-        tool(kind="lookup")(send_email.function)
+            tool(
+                kind=kind,
+                key_lifetime=timedelta(1) if kind == "keyed" else None,
+                lookup=was_it_sent if kind == "lookup" else None,
+                late_window=timedelta(1) if kind == "lookup" else None,
+            )(function)
 
 
 def test_a_tool_cant_be_called_model() -> None:

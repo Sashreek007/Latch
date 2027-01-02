@@ -61,8 +61,10 @@ class Handler(BaseHTTPRequestHandler):
             self.server.requests_to_delay += 1
             return self.reply(200, f"The next request takes {self.server.delay} seconds to arrive")
 
-        if self.server.requests_to_delay > 0:
-            self.server.requests_to_delay -= 1
+        with self.server.lock:
+            slow = self.server.requests_to_delay > 0
+            self.server.requests_to_delay -= slow
+        if slow:
             print(f"Slow:   a request is {self.server.delay} seconds late", flush=True)
             time.sleep(self.server.delay)
         with self.server.lock:
