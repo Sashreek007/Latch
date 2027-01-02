@@ -37,6 +37,7 @@ from latch.tools.tool import Tool, WrongRequest, find
 
 LOOK_AGAIN = 1  # seconds, when there was nothing to claim
 LOOK_LATER = timedelta(minutes=1)  # when a run has an error that can't even be saved
+ASK_WITHIN = timedelta(minutes=2)  # the model. Each tool has its own limit.
 SEND_WITHIN = timedelta(seconds=5)  # after it was saved as sent. Later could be too late.
 
 
@@ -237,7 +238,7 @@ async def do(
                 return time
             case LookUp():
                 assert tool.lookup is not None  # every tool of this kind has one
-                answer = await tool.lookup(key, **arguments)
+                answer = await within(tool.time_limit, tool.lookup(key, **arguments))
                 if isinstance(answer, Found):
                     return await turn.save(state, happened(action_id, answer.result))
                 # It wasn't found, and it can't arrive any more. So go on, and send it again.
@@ -248,7 +249,9 @@ async def do(
     # Only a tool that reads may happen twice, so that one has to pay for each try.
     hold = tool.cost(arguments) if tool.kind == "read" or not unsure else None
 
-    call = partial(tool, **arguments)
+    async def call(*first: object) -> str:
+        return await within(tool.time_limit, tool(*first, **arguments))
+
     try:
         if tool.kind == "local":
             await do_here(turn, state, action_id, partial(call, turn.connection))
@@ -270,17 +273,29 @@ async def ask(
     turn: Turn, model: Model, events: Sequence[Event], state: RunState, action_id: str
 ) -> None:
     """Asking twice does no harm, but each try can be billed. So each one holds its own money."""
-    most = await model.most_it_can_cost(events)
+    most = await within(ASK_WITHIN, model.most_it_can_cost(events))
     hold = Hold(budget=MODEL, amount=most) if most > NOTHING else None
     try:
         await turn.save(state, ActionSent(action_id=action_id, hold=hold))
     except NotEnough as problem:  # so the model can't be asked what to do about it
         return await turn.save(state, RunWaiting(reason=str(problem), empty=problem.empty))
     try:
-        reply = await model.ask(events)
+        reply = await within(ASK_WITHIN, model.ask(events))
     except (DidNotHappen, Refused) as no:
         return await turn.save(state, said_no(action_id, no))
     await turn.save(state, happened(action_id, reply.step.model_dump_json(), reply.cost))
+
+
+async def within[T](limit: timedelta, call: Awaitable[T]) -> T:
+    """Stops waiting after this time. That doesn't mean that nothing happened."""
+    timer = asyncio.timeout(limit.total_seconds())
+    try:
+        async with timer:
+            return await call
+    except TimeoutError:
+        if timer.expired():
+            raise TimeoutError(f"It took longer than {limit.total_seconds():g} seconds") from None
+        raise  # the tool gave up by itself
 
 
 def happened(action_id: str, result: object, cost: Money | None = None) -> ActionSettled:
