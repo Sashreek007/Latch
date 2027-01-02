@@ -115,7 +115,8 @@ def tool(
 
     The first argument of a "keyed" tool is the key. Every try of the same action gets the same
     one, so the service can tell that it's a repeat. It also needs the key's lifetime: for how long
-    does the service surely remember a key?
+    does the service surely remember a key, and what it answered? That's also important if it said
+    no, see Refused.
 
     A "lookup" tool gets a key too. Its service doesn't recognize a repeat, but it can be asked for
     the key. That's what the lookup function does. It gets the same arguments as the tool. And the
