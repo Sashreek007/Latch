@@ -49,7 +49,7 @@ def place(story: Story, name: str, time: int = 1) -> int:
 @pytest.mark.parametrize("kind", KINDS)
 async def test_without_any_trouble(workers: tuple[AsyncConnection, ...], kind: Kind) -> None:
     story = await play(Case(kind), workers)
-    assert len(story.places) == (26 if kind == "local" else 29)
+    assert len(story.places) == (23 if kind == "local" else 26)
     assert story.events[-1] == RunFinished(answer="Done")
     assert not any(isinstance(event, ActionUnsure) for event in story.events)
     paid = [payment.amount for payment in story.record]
@@ -121,10 +121,11 @@ async def test_the_heartbeat_freezes_too(workers: tuple[AsyncConnection, ...]) -
     """Otherwise it would keep the lease, and nobody could ever take over."""
     for kind in KINDS:
         normal = await play(Case(kind), workers)
-        story = await play(
-            Case(kind, freeze=place(normal, "after saving action_planned", time=2)), workers
-        )
-        assert len(story.places) == place(normal, "after saving action_planned", time=2) + 1
+        planned = place(normal, "after saving action_planned", time=2)
+        story = await play(Case(kind, freeze=planned), workers)
+        # When it wakes up, it can't save anything. A local tool isn't even called.
+        refused = [] if kind == "local" else ["before saving action_sent"]
+        assert story.places[planned:] == [*refused, "before saving try_failed"]
         assert [event.type for event in story.events] == [event.type for event in normal.events]
 
 
@@ -250,7 +251,7 @@ async def test_the_record_only_knows_the_past() -> None:
 
 @pytest.mark.tables_by_hand
 async def test_tells_which_errors_could_not_be_saved(workers: tuple[AsyncConnection, ...]) -> None:
-    play = Play(Case("read", freeze=4), *workers)
+    play = Play(Case("read", freeze=3), *workers)
 
     async def break_the_log() -> None:
         await workers[1].execute("""UPDATE events SET data = '{"type": "nonsense"}'""")

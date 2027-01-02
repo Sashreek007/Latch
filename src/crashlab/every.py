@@ -1,23 +1,19 @@
 """Every small case there is, and what came out of each."""
 
 import asyncio
-import os
 from collections.abc import AsyncGenerator, Callable, Iterator, Sequence
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, replace
 from itertools import product
-from uuid import uuid4
 
 from psycopg import AsyncConnection
-from psycopg.conninfo import make_conninfo
-from psycopg.sql import SQL, Identifier
 
 from crashlab.case import Play, Story, prepare
+from crashlab.database import own_database
 from crashlab.promises import broken
 from crashlab.recipe import FATES, KINDS, TWISTS, Case
 from latch.core.settle import Kind
-from latch.store.database import LOCAL
 from latch.store.migrate import migrate
 
 LEFT_OUT = [
@@ -94,29 +90,22 @@ def judge(story: Story) -> Result:
 
 
 @asynccontextmanager
-async def own_database() -> AsyncGenerator[tuple[AsyncConnection, AsyncConnection]]:
-    """A database that nobody else uses, for two workers. It's gone afterwards."""
-    server = os.environ.get("LATCH_DATABASE_URL") or LOCAL
-    name = f"latch_lab_{uuid4().hex}"
-    address = make_conninfo(server, dbname=name)
+async def two_workers() -> AsyncGenerator[tuple[AsyncConnection, AsyncConnection]]:
+    """Their connections to a database that nobody else uses."""
     # Postgres itself never dies in the lab. So it doesn't have to wait for the disk.
     options = "-c synchronous_commit=off"
-    async with await AsyncConnection.connect(server, autocommit=True) as outside:
-        await outside.execute(SQL("CREATE DATABASE {}").format(Identifier(name)))
-        try:
-            async with (
-                await AsyncConnection.connect(address, autocommit=True, options=options) as first,
-                await AsyncConnection.connect(address, autocommit=True, options=options) as second,
-            ):
-                await migrate(first)
-                await prepare(first)
-                yield first, second
-        finally:
-            await outside.execute(SQL("DROP DATABASE {} WITH (FORCE)").format(Identifier(name)))
+    with own_database("lab") as address:
+        async with (
+            await AsyncConnection.connect(address, autocommit=True, options=options) as first,
+            await AsyncConnection.connect(address, autocommit=True, options=options) as second,
+        ):
+            await migrate(first)
+            await prepare(first)
+            yield first, second
 
 
 async def play_one(case: Case, bug: str | None) -> Story:
-    async with own_database() as connections:
+    async with two_workers() as connections:
         return await Play(case, *connections, bug=bug).play()
 
 
@@ -124,7 +113,7 @@ def play_group(calm: Case, quick: bool, bug: str | None) -> list[Result]:
     """Everything that can go wrong in one combination. It runs in a process of its own."""
 
     async def group() -> list[Result]:
-        async with own_database() as connections:
+        async with two_workers() as connections:
             return [judge(story) async for story in with_trouble(calm, connections, quick, bug)]
 
     return asyncio.run(group())

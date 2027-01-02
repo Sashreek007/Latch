@@ -99,6 +99,13 @@ def crashed_after(events: int) -> list[Event]:
     return [*WHOLE_RUN[:events], lost, *WHOLE_RUN[events - 1 :]]  # so it's sent a second time
 
 
+def one_turn(events: int) -> int:
+    """How many events a worker saves in its turn, if the run has this many before."""
+    todo = WHOLE_RUN[events]
+    # The plan, "sent" and the result belong together. After "sent", it only says that it's unsure.
+    return 3 if isinstance(todo, ActionPlanned) else 2 if isinstance(todo, ActionSent) else 1
+
+
 async def lease_ends_at(database: AsyncConnection) -> datetime | None:
     """For a test with only one run."""
     cursor = await database.execute("SELECT lease_ends_at FROM runs")
@@ -119,18 +126,10 @@ async def test_two_runs_take_turns_until_both_are_done(database: AsyncConnection
         clock.advance(1)
 
     everything = list(enumerate(WHOLE_RUN, 1))
-    one_turn = [
-        [2],
-        [3, 4],
-        [5],
-        [6, 7],
-        [8],
-        [9, 10],
-        [11],
-    ]  # "sent" and the result belong together
+    turns = [[2, 3, 4], [5, 6, 7], [8, 9, 10], [11]]  # each action, and the end
     assert told == [
         (run_id, *everything[number - 1])
-        for numbers in one_turn
+        for numbers in turns
         for run_id in (first, second)
         for number in numbers
     ]
@@ -553,8 +552,8 @@ async def test_stops_when_another_worker_has_the_run(database: AsyncConnection) 
 
 @pytest.mark.parametrize(
     ("saved", "saves"),
-    # It freezes before it can save anything, or after it saved "sent" and used the tool.
-    [*[(saved, 0) for saved in range(1, 11)], (2, 1), (5, 1), (8, 1)],
+    # It freezes before each save of each turn.
+    [(saved, saves) for saved in range(1, 11) for saves in range(one_turn(saved))],
 )
 async def test_a_worker_that_wakes_up_too_late_saves_nothing(
     database: AsyncConnection, monkeypatch: pytest.MonkeyPatch, saved: int, saves: int
@@ -562,8 +561,7 @@ async def test_a_worker_that_wakes_up_too_late_saves_nothing(
     run_id = await start_at(database, events=saved)
     frozen_at = saved + saves
     whole_run = crashed_after(frozen_at)
-    one_turn = 2 if isinstance(WHOLE_RUN[frozen_at], ActionSent) else 1  # events
-    now_saved = whole_run[: frozen_at + one_turn]
+    now_saved = whole_run[: frozen_at + one_turn(frozen_at)]
     sent: list[str] = []
 
     class Model(ScriptedModel):
@@ -609,7 +607,8 @@ async def test_a_worker_that_wakes_up_too_late_saves_nothing(
         assert await late_worker  # it was refused, and it can go on with another run
 
     assert told == list(range(saved + 1, frozen_at + 1))
-    assert len(sent) == saves  # if it can't save "sent", it doesn't send anything
+    it_saved_sent = saves > 0 and isinstance(WHOLE_RUN[frozen_at - 1], ActionSent)
+    assert len(sent) == it_saved_sent  # if it can't save "sent", it doesn't send anything
     assert await history(database, run_id) == now_saved
     await finish(database, PretendClock(after(30)), new_agent())
     assert await history(database, run_id) == whole_run
@@ -888,10 +887,11 @@ async def test_ctrl_c_works_when_postgres_has_just_gone(
 @pytest.mark.parametrize(
     ("slow", "agents", "before", "events"),
     [
-        ("claim", {"support": new_agent()}, 1, 2),
-        ("append", {"support": new_agent()}, 1, 2),
-        ("append", {"support": new_agent()}, 2, 4),  # it finishes "sent", the call and the result
-        ("put_back", {"support": new_agent()}, 1, 2),
+        # It finishes the plan, "sent", the call and the result.
+        ("claim", {"support": new_agent()}, 1, 4),
+        ("append", {"support": new_agent()}, 1, 4),
+        ("append", {"support": new_agent()}, 2, 4),
+        ("put_back", {"support": new_agent()}, 1, 4),
         ("append", Finds(broken, "support"), 1, 2),  # the run has an error
         ("put_back", Finds(broken, "support"), 1, 2),
     ],

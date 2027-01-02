@@ -9,16 +9,11 @@ from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import Any
-from urllib.parse import urlsplit
-from uuid import uuid4
 
 import httpx
-from psycopg import Connection
-from psycopg.sql import SQL, Identifier
 
 from compare.shop import Task
-from latch.store.database import LOCAL
+from crashlab.database import own_database
 
 SERVICES: dict[Task, str] = {"refund": "payments", "parcel": "warehouse", "email": "emails"}
 DELAY = 6  # seconds until a late request arrives
@@ -84,24 +79,11 @@ def wait_until[T](look: Callable[[], T]) -> T:
 
 
 @contextmanager
-def own_database() -> Generator[str]:
-    """A new, empty database, and its address as a URL. It's gone afterwards."""
-    server = os.environ.get("LATCH_DATABASE_URL") or LOCAL
-    name = f"compare_{uuid4().hex}"
-    with Connection[Any].connect(server, autocommit=True) as outside:
-        outside.execute(SQL("CREATE DATABASE {}").format(Identifier(name)))
-        try:
-            yield urlsplit(server)._replace(path=f"/{name}").geturl()
-        finally:
-            outside.execute(SQL("DROP DATABASE {} WITH (FORCE)").format(Identifier(name)))
-
-
-@contextmanager
 def open_lane() -> Generator[Lane]:
     with ExitStack() as cleanup:
         folder = Path(cleanup.enter_context(TemporaryDirectory()))
         http = cleanup.enter_context(httpx.Client(trust_env=False))
-        lane = Lane(folder, cleanup.enter_context(own_database()), http)
+        lane = Lane(folder, cleanup.enter_context(own_database("compare")), http)
         cleanup.callback(lambda: [process.kill() for process in lane.running])
         for task, service in SERVICES.items():
             command = [sys.executable, "-m", f"examples.services.{service}"]
