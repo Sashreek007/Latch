@@ -4,8 +4,9 @@ import asyncio
 import importlib
 import os
 import sys
-from collections.abc import Coroutine
+from collections.abc import Callable, Coroutine, Sequence
 from datetime import timedelta
+from enum import StrEnum
 from importlib import metadata
 from typing import Annotated, Any, NoReturn
 from uuid import UUID
@@ -20,17 +21,19 @@ from latch.core.events import (
     ActionSettled,
     ActionUnsure,
     Event,
+    PersonDecided,
     RunFinished,
     RunStarted,
     RunStopped,
     RunWaiting,
     TryFailed,
 )
-from latch.core.state import fold
+from latch.core.person import NoQuestion, answer, can_answer
+from latch.core.state import RunState, fold
 from latch.store.clock import PostgresClock
 from latch.store.database import connect, connect_again
 from latch.store.migrate import migrate, new_files
-from latch.store.runs import LEASE, history, overview, start
+from latch.store.runs import LEASE, decide, history, overview, start
 from latch.worker.loop import Agent, work
 
 STUCK = ("waiting", "stopped")  # these runs need a person
@@ -159,10 +162,39 @@ def list_runs_that_need_a_person() -> None:
                 last = events[-1]
                 assert isinstance(last, RunWaiting | RunStopped)
                 typer.echo(f"{run_id}  {agent:12}  {last.reason}")
-                action = fold(events).open_action
+                state = fold(events)
+                action = state.open_action
                 if action is not None:
                     typer.echo(f"  {action.tool} {action.arguments}")
+                if can_answer(state):
+                    typer.echo(f"  Find out, then: latch answer {run_id} happened")
+                    typer.echo(f"              or: latch answer {run_id} did-not-happen")
         typer.echo(f"{len(stuck)} of {len(runs)} need a person")
+
+    run(command())
+
+
+class Answer(StrEnum):
+    happened = "happened"
+    did_not_happen = "did-not-happen"
+
+
+@app.command("answer")
+def answer_a_run(run_id: UUID, what: Answer) -> None:
+    """Say if the run's last action happened, after you've found out. Then the run goes on."""
+    help_a_run(run_id, lambda state: answer(state, what is Answer.happened))
+
+
+def help_a_run(run_id: UUID, choose: Callable[[RunState], Sequence[Event]]) -> None:
+    async def command() -> None:
+        async with await connect() as connection:
+            now = await PostgresClock(connection).now()
+            try:
+                saved = await decide(connection, run_id, now, choose)
+            except (LookupError, NoQuestion) as error:
+                fail(str(error))
+        for number, event in saved:
+            typer.echo(describe(number, event))
 
     run(command())
 
@@ -246,6 +278,8 @@ def describe(number: int, event: Event) -> str:
             text = reason
         case RunWaiting(reason=reason) | RunStopped(reason=reason):
             text = reason
+        case PersonDecided(decision=decision):
+            text = decision
         case RunFinished(answer=answer):
             text = f"{answer!r}"
     return f"{number:3}  {event.type:14}  {text}".rstrip()

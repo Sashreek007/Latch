@@ -1,6 +1,6 @@
 """Tools that nobody can ask. Latch never uses them twice by itself."""
 
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from dataclasses import replace
 
 import httpx
@@ -10,6 +10,7 @@ from psycopg import AsyncConnection
 from examples.services.emails import Emails
 from examples.support import tools
 from examples.support.agent import emails
+from examples.support.tools import send_email
 from latch.core.events import (
     ActionPlanned,
     ActionSent,
@@ -20,9 +21,12 @@ from latch.core.events import (
     RunStarted,
     RunWaiting,
 )
+from latch.core.person import answer
+from latch.core.state import fold
 from latch.core.steps import MODEL, Answer, UseTool
 from latch.models.scripted import ScriptedModel
-from latch.store.runs import history, start
+from latch.store.runs import decide, history, start
+from latch.worker.loop import Agent
 from tests.helpers import NOON, PretendClock, running, work_for
 
 STARTED = RunStarted(agent="emails", task="My mug arrived broken")
@@ -93,3 +97,41 @@ async def test_the_service_may_refuse(database: AsyncConnection, service: httpx.
     no = ActionSettled(action_id="a2", outcome="refused", result=reason)
     assert (await history(database, run_id))[6] == no
     assert service.get("/").json() == []
+
+
+class AsksAgain(ScriptedModel):
+    """A model that reads the results. If the email wasn't sent, it wants to send it again."""
+
+    async def ask(self, events: Sequence[Event]) -> UseTool | Answer:
+        last = fold(events)
+        return (
+            ANSWER if (last.last_tool, last.last_outcome) == ("send_email", "happened") else EMAIL
+        )
+
+
+@pytest.mark.parametrize("arrived", [True, False])
+async def test_the_model_hears_what_the_person_found_out(
+    database: AsyncConnection, service: httpx.Client, arrived: bool
+) -> None:
+    tries: list[int] = []
+
+    async def no_reply_at_first(order: int, text: str) -> str:
+        tries.append(order)
+        if len(tries) > 1 or arrived:
+            await send_email(order, text)
+        if len(tries) == 1:
+            raise TimeoutError
+        return "Sent"
+
+    tool = replace(send_email, function=no_reply_at_first)
+    agent = Agent("emails", AsksAgain([]), [tool])
+    clock = PretendClock()
+    run_id = await start(database, STARTED, NOON)
+    await work_for(300, database, clock, agent)
+    assert (await history(database, run_id))[-1] == WAITING
+
+    await decide(database, run_id, clock.time, lambda state: answer(state, arrived))
+    await work_for(1, database, clock, agent)
+    assert (await history(database, run_id))[-1] == RunFinished(answer=ANSWER.text)
+    assert tries == ([1042] if arrived else [1042, 1042])
+    assert service.get("/").json() == [{"id": "e1", **EMAIL.arguments}]  # one, either way

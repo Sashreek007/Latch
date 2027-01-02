@@ -127,8 +127,37 @@ async def test_waiting_lists_the_runs_that_need_a_person(database: AsyncConnecti
         f"{stopped}  circles       It wasn't finished after 50 steps",
         f"{waiting}  emails        Nobody knows if send_email happened",
         "  send_email {'order': 1042}",
+        f"  Find out, then: latch answer {waiting} happened",
+        f"              or: latch answer {waiting} did-not-happen",
         "2 of 4 need a person",
     ]
+
+
+@pytest.mark.parametrize(
+    ("word", "outcome", "looked"),
+    [
+        ("happened", "happened", "it happened"),
+        ("did-not-happen", "did_not_happen", "it didn't happen"),
+    ],
+)
+async def test_a_person_can_answer(
+    database: AsyncConnection, word: str, outcome: str, looked: str
+) -> None:
+    run_id = str(await add_run(database, *EMAIL, NOBODY_KNOWS))
+    saved = (await asyncio.to_thread(latch, "answer", run_id, word)).output.splitlines()
+    assert saved == [
+        f"  6  person_decided  {outcome}",
+        f"  7  action_settled  {outcome}: {f'A person looked, and {looked}'!r}",
+    ]
+    assert (await asyncio.to_thread(latch, "show", run_id)).output.splitlines()[5:] == saved
+
+    again = await asyncio.to_thread(latch, "answer", run_id, word)
+    assert again.exit_code == 1
+    assert again.stderr == "Nobody has to find out anything for this run. It's ready.\n"
+    nobody = str(uuid4())
+    unknown = await asyncio.to_thread(latch, "answer", nobody, word)
+    assert (unknown.exit_code, unknown.stderr) == (1, f"There is no run {nobody}\n")
+    assert (await asyncio.to_thread(latch, "answer", run_id, "maybe")).exit_code == 2
 
 
 async def test_shows_why_an_action_is_unsure(database: AsyncConnection) -> None:

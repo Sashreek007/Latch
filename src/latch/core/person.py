@@ -1,0 +1,26 @@
+"""How a person can help a run that Latch can't go on with by itself."""
+
+from latch.core.events import ActionSettled, Event, PersonDecided
+from latch.core.state import RunState
+
+
+class NoQuestion(Exception):
+    """The run doesn't need this kind of help, or somebody else was faster."""
+
+
+def can_answer(state: RunState) -> bool:
+    """Nobody knows if the last action happened, so a person has to find out."""
+    return state.status == "waiting" and state.action_status == "unsure"
+
+
+def answer(state: RunState, happened: bool) -> list[Event]:
+    """Settles the last action. The model is told, and decides what to do next."""
+    if state.open_action is None or not can_answer(state):
+        raise NoQuestion(f"Nobody has to find out anything for this run. It's {state.status}.")
+    decision = "happened" if happened else "did_not_happen"
+    result = "A person looked, and it " + ("happened" if happened else "didn't happen")
+    action_id = state.open_action.action_id
+    return [
+        PersonDecided(decision=decision),
+        ActionSettled(action_id=action_id, outcome=decision, result=result),
+    ]

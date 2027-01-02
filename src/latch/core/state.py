@@ -13,6 +13,7 @@ from latch.core.events import (
     ActionUnsure,
     Event,
     Outcome,
+    PersonDecided,
     RunFinished,
     RunStarted,
     RunStopped,
@@ -67,6 +68,8 @@ def apply(state: RunState, event: Event) -> RunState:
             )
         case RunWaiting():
             return replace(state, status="waiting")
+        case PersonDecided():
+            return replace(state, status="ready", failed_tries=0)
         case RunFinished():
             return replace(state, status="done")
         case RunStopped():
