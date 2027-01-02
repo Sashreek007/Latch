@@ -95,7 +95,7 @@ def test_the_warehouse_ships_twice_if_you_ask_twice(warehouse: httpx.Client) -> 
     assert ship(warehouse, "b").json()["id"] == "p2"
     assert ship(warehouse, "b").json()["id"] == "p3"
     no = ship(warehouse, "c", order=1044)
-    assert (no.status_code, no.json()["error"]) == (409, "The mug of order 1044 is sold out")
+    assert (no.status_code, no.json()["error"]) == (422, "The mug of order 1044 is sold out")
 
 
 def test_the_warehouse_can_be_asked(warehouse: httpx.Client) -> None:
