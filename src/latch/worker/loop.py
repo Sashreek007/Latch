@@ -31,7 +31,7 @@ from latch.core.money import NOTHING, Money
 from latch.core.retry import pause
 from latch.core.settle import AskPerson, LookUp, SendAgain, WaitUntil, settle
 from latch.core.state import RunState, apply, fold
-from latch.core.steps import Do, Doubt, Finish, Plan, Stop, Wait, next_step
+from latch.core.steps import Cancel, Do, Doubt, Finish, Plan, Stop, Wait, next_step
 from latch.models.model import Model, NoAnswer, NotBilled
 from latch.store.budgets import NotEnough
 from latch.store.clock import Clock
@@ -225,6 +225,8 @@ async def step(turn: Turn, agent: Agent) -> datetime | None:
             await turn.save(state, RunFinished(answer=answer))
         case Stop(reason):
             await turn.save(state, RunStopped(reason=reason))
+        case Cancel(event):
+            await turn.save(state, event)
         case None:
             pass
     return None
@@ -267,7 +269,11 @@ async def do(
                 answer = await within(tool.time_limit, tool.lookup(key, **arguments))
                 if isinstance(answer, Found):
                     return await turn.save(state, happened(action_id, answer.result))
-                # It wasn't found, and it can't arrive any more. So go on, and send it again.
+                # It wasn't found, and it can't arrive any more.
+                if state.cancel_asked:
+                    gone = DidNotHappen("It never arrived, and then the run was cancelled")
+                    return await turn.save(state, said_no(action_id, gone))
+                # So go on, and send it again.
             case AskPerson(reason):
                 return await turn.save(state, RunWaiting(reason=reason))
 

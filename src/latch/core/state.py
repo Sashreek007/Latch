@@ -16,6 +16,7 @@ from latch.core.events import (
     Event,
     Outcome,
     PersonDecided,
+    RunCancelled,
     RunFinished,
     RunStarted,
     RunStopped,
@@ -24,7 +25,7 @@ from latch.core.events import (
 )
 from latch.core.money import Money, in_dollars
 
-Status = Literal["ready", "waiting", "done", "stopped"]
+Status = Literal["ready", "waiting", "done", "stopped", "cancelled"]
 
 
 @dataclass(frozen=True)
@@ -48,6 +49,7 @@ class RunState:
     empty: EmptyBudget | None = None  # the run waits because this has run out
     approve: str | None = None  # the run waits for a yes to the action with this fingerprint
     approved: str | None = None  # the action with this fingerprint got a yes
+    cancel_asked: bool = False  # the run ends as soon as nothing is open any more
 
 
 def apply(state: RunState, event: Event) -> RunState:
@@ -72,9 +74,14 @@ def apply(state: RunState, event: Event) -> RunState:
                 certain_at=certain_at,
                 held=hold.amount if hold else state.held,  # a later try may use the same money
             )
-        case ActionUnsure(reason=reason):
-            tries = state.failed_tries + 1
-            return replace(state, action_status="unsure", failed_tries=tries, last_problem=reason)
+        case ActionUnsure(reason=reason, cost=cost):
+            return replace(
+                state,
+                action_status="unsure",
+                held=state.held if cost is None else None,
+                failed_tries=state.failed_tries + 1,
+                last_problem=reason,
+            )
         case TryFailed(reason=reason):
             return replace(state, failed_tries=state.failed_tries + 1, last_problem=reason)
         case ActionSettled(outcome=outcome, cost=cost):
@@ -98,7 +105,7 @@ def apply(state: RunState, event: Event) -> RunState:
             )
         case RunWaiting(empty=empty, approve=approve):
             return replace(state, status="waiting", empty=empty, approve=approve)
-        case PersonDecided(fingerprint=fingerprint):
+        case PersonDecided(decision=decision, fingerprint=fingerprint):
             return replace(
                 state,
                 status="ready",
@@ -108,11 +115,14 @@ def apply(state: RunState, event: Event) -> RunState:
                 empty=None,
                 approve=None,
                 approved=fingerprint or state.approved,  # other decisions don't undo a yes
+                cancel_asked=state.cancel_asked or decision == "cancel",
             )
         case RunFinished():
             return replace(state, status="done")
         case RunStopped():
             return replace(state, status="stopped")
+        case RunCancelled():
+            return replace(state, status="cancelled")
 
 
 def fold(events: Iterable[Event]) -> RunState:

@@ -5,7 +5,8 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, Field, TypeAdapter
 
-from latch.core.events import MODEL, ActionPlanned, Arguments, Text
+from latch.core.cancel import ending
+from latch.core.events import MODEL, ActionPlanned, Arguments, Event, Text
 from latch.core.retry import MAX_TRIES
 from latch.core.state import RunState
 
@@ -72,10 +73,19 @@ class Stop:
     reason: str
 
 
-def next_step(state: RunState) -> Plan | Do | Doubt | Wait | Finish | Stop | None:
+@dataclass(frozen=True)
+class Cancel:
+    """Save this. A person has cancelled the run, and nothing that was sent is open any more."""
+
+    event: Event
+
+
+def next_step(state: RunState) -> Plan | Do | Doubt | Wait | Finish | Stop | Cancel | None:
     """None means that there's nothing left to do."""
     if state.status != "ready":
         return None
+    if state.cancel_asked and (events := ending(state)):
+        return Cancel(events[0])
     if state.failed_tries >= MAX_TRIES:
         return Wait(f"It failed {MAX_TRIES} times. The last time: {state.last_problem}")
     if state.open_action is not None:

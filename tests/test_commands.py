@@ -29,6 +29,7 @@ from latch.core.events import (
 )
 from latch.core.money import usd
 from latch.core.state import apply, fold
+from latch.store import runs
 from latch.store.budgets import share
 from latch.store.clock import PostgresClock
 from latch.store.database import LOCAL
@@ -322,6 +323,42 @@ async def test_a_person_can_approve_or_refuse(database: AsyncConnection) -> None
         again = await asyncio.to_thread(latch, word, str(yes), "a1")
         problem = "This run doesn't wait for a yes. It's ready.\n"
         assert (again.exit_code, again.stderr) == (1, problem)
+
+
+async def test_a_person_can_cancel(database: AsyncConnection) -> None:
+    waits = str(await add_run(database, REFUND, NEEDS_YES, agent="refunds"))
+    saved = (await asyncio.to_thread(latch, "cancel", waits)).output
+    assert saved.splitlines() == [
+        "  4  person_decided  cancel, by terminal",
+        "  5  action_settled  refused: 'The run was cancelled. Nothing was sent.'",
+        "  6  run_cancelled",
+    ]
+    assert (await asyncio.to_thread(latch, "show", waits)).output.endswith(saved)
+    again = await asyncio.to_thread(latch, "cancel", waits)
+    problem = "It's too late to cancel this run. It's cancelled.\n"
+    assert (again.exit_code, again.stderr) == (1, problem)
+    assert (await asyncio.to_thread(latch, "runs")).output.splitlines() == [
+        f"{waits}  refunds       cancelled  at event 6",
+        "0 of 1 done",
+    ]
+
+    unsure = str(await add_run(database, *EMAIL))
+    assert (await asyncio.to_thread(latch, "cancel", unsure)).output.splitlines() == [
+        "  5  person_decided  cancel, by terminal",
+        "Something was already sent. The run ends when it's clear if that happened.",
+    ]
+
+
+async def test_says_when_a_run_is_busy(
+    database: AsyncConnection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run_id = str(await add_run(database))
+    monkeypatch.setattr(runs, "PATIENCE", timedelta(seconds=0.1))
+    async with database.transaction():
+        await database.execute("SELECT FROM runs FOR UPDATE")  # like a worker with a local tool
+        busy = await asyncio.to_thread(latch, "cancel", run_id)
+    problem = "A worker is writing something in this run right now. Try again.\n"
+    assert (busy.exit_code, busy.stderr) == (1, problem)
 
 
 async def test_a_person_can_let_a_run_go_on(database: AsyncConnection) -> None:
