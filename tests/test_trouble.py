@@ -26,8 +26,9 @@ AGENT = Agent(
     model=ScriptedModel([UseTool(tool="look", arguments={"order": 7}), Answer(text="One mug")]),
     tools=[look],
 )
-PLAN = ["before saving action_planned", "after saving action_planned", "before giving the run back"]
-DO = [
+ACTION = [
+    "before saving action_planned",
+    "after saving action_planned",
     "before saving action_sent",
     "after saving action_sent",
     "before saving action_settled",
@@ -35,7 +36,7 @@ DO = [
     "before giving the run back",
 ]
 FINISH = ["before saving run_finished", "after saving run_finished", "before giving the run back"]
-PLACES = [*PLAN, *DO] * 3 + FINISH  # ask the model, look, ask the model
+PLACES = ACTION * 3 + FINISH  # ask the model, look, ask the model
 
 STARTED = RunStarted(agent="lab", task="What is order 7?")
 

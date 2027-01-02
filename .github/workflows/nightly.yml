@@ -41,3 +41,19 @@ jobs:
         run: docker compose up --wait
       - name: See if the lab notices each bug
         run: uv run latch-lab bugs
+
+  speed:
+    name: Speed
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Download the project
+        uses: actions/checkout@v7
+      - name: Install uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - name: Install Python and the libraries
+        run: uv sync --locked
+      - name: Start Postgres
+        run: docker compose up --wait
+      - name: A step, many workers, and 50 kills
+        run: uv run latch-lab speed

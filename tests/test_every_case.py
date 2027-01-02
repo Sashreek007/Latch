@@ -12,7 +12,7 @@ from typer.testing import CliRunner
 from crashlab import cli, every
 from crashlab.case import Story, prepare
 from crashlab.cli import app, is_wrong, table
-from crashlab.every import Result, calm_cases, judge, own_database, play_one, with_trouble
+from crashlab.every import Result, calm_cases, judge, play_one, two_workers, with_trouble
 from crashlab.promises import PROMISES
 from crashlab.recipe import FATES, KINDS, TWISTS, Case, from_name
 from latch.store.database import LOCAL
@@ -85,7 +85,7 @@ async def test_trouble_at_every_place(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 async def test_the_known_gap() -> None:
-    async with own_database() as connections:
+    async with two_workers() as connections:
         for kind in ("lookup", "blind", "keyed"):
             calm = Case(kind)
             places = (await every.Play(calm, *connections).play()).places
@@ -129,9 +129,10 @@ def test_the_table() -> None:
         *(1200 * [result(Case("lookup", twist="tight"))]),
     ]
     lines = list(table(results))
-    assert lines[5] == "\nLeft out:"
-    assert [line.split(",")[0] for line in lines[6:9]] == ["  local", "  read", "  two crashes"]
-    assert words([*lines[:5], *lines[9:]]) == [
+    assert lines[5].startswith('\nIn the rows called "twice"')
+    assert lines[6] == "\nLeft out:"
+    assert [line.split(",")[0] for line in lines[7:10]] == ["  local", "  read", "  two crashes"]
+    assert words([*lines[:5], *lines[10:]]) == [
         ["cases", "kept", "gap", "broken", "paid:", "never", "once", "twice"],
         ["read", "plain", "1", "1", "0", "0", "1", "0", "0"],
         ["lookup", "plain", "3", "1", "1", "1", "0", "1", "2"],
@@ -184,7 +185,7 @@ def test_all_cases_of_one_kind() -> None:
     rows = {tuple(row[:2]): row[2:] for row in words(outcome.output.splitlines()) if len(row) == 9}
     assert list(rows) == [("local", twist) for twist in TWISTS]
     for (_, twist), [cases, kept, gap, broken, never, once, twice] in rows.items():
-        assert int(cases) > 50
+        assert int(cases) > 40
         assert (kept, gap, broken) == (cases, "0", "0")
         paid = {"changed": (cases, "0", "0"), "twice": ("0", "0", cases)}
         assert (never, once, twice) == paid.get(twist, ("0", cases, "0"))
@@ -201,7 +202,7 @@ def test_tells_one_story() -> None:
     assert happened[:2] == ["saved 2  action_planned  model {}", "THE WORKER DIES"]
     assert "SOMEBODY CHANGES THE AMOUNT TO $9.00" in happened
 
-    code, lines = tell("blind/ok/plain/freeze14")
+    code, lines = tell("blind/ok/plain/freeze12")
     assert (code, lines[-1]) == (0, "That's the known gap. Only the service could stop it.")
     assert lines[-3:-2] == ["  The service has paid, but the log says that it didn't happen"]
     for what in ("FREEZES", "WAKES UP", "the service pays $8.00", "a person: "):
@@ -219,7 +220,7 @@ async def test_the_database_is_gone_afterwards() -> None:
 
     names: list[str] = []
     with pytest.raises(ZeroDivisionError):
-        async with own_database() as connections:
+        async with two_workers() as connections:
             names += [connection.info.dbname for connection in connections]
             assert names[0] in await databases()
             raise ZeroDivisionError

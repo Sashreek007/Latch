@@ -3,13 +3,17 @@
 import asyncio
 from collections import Counter
 from collections.abc import Iterable, Iterator, Sequence
+from datetime import date
+from importlib import metadata
 from typing import Annotated, Literal
 
 import typer
 
 from crashlab.bugs import BUGS
 from crashlab.every import LEFT_OUT, Result, calm_cases, judge, play_all, play_one
+from crashlab.machine import machine
 from crashlab.recipe import KINDS, from_name
+from crashlab.speed import in_words, measure
 from latch.core.settle import Kind
 
 SHOWN = 10  # failures, if there are many
@@ -71,6 +75,18 @@ def try_all_bugs() -> None:
     typer.echo(f"\nAll {len(BUGS)} bugs are noticed.")
 
 
+@app.command("speed")
+def speed(
+    kills: Annotated[int, typer.Option(help="Workers to kill, ten at a time.")] = 50,
+    lease: Annotated[float, typer.Option(help="In seconds. Latch's own is 30.")] = 30,
+    workers: Annotated[int, typer.Option(help="How many work together.")] = 8,
+    runs: Annotated[int, typer.Option(help="For them, with 21 steps each.")] = 200,
+) -> None:
+    """Measure how fast Latch is, with real workers. Takes about five minutes."""
+    typer.echo(in_words(asyncio.run(measure(kills, lease, workers, runs))))
+    typer.echo(f"\n{date.today()}, latch {metadata.version('latch')}. {machine()}.")
+
+
 def tell(name: str, bug: str | None) -> None:
     """One story, from beginning to end."""
     try:
@@ -111,6 +127,7 @@ def table(results: Sequence[Result], bug: str | None = None) -> Iterator[str]:
         paid = Counter(min(result.paid, 2) for result in row)
         numbers = [len(row), kept, len(row) - kept - wrong, wrong, paid[0], paid[1], paid[2]]
         yield line.format(kind, twist, *(f"{number:,}" for number in numbers))
+    yield '\nIn the rows called "twice", the agent wants to pay two times. In others, it\'s wrong.'
     yield "\nLeft out:"
     yield from (f"  {what}" for what in LEFT_OUT)
     wrong = [result for result in results if is_wrong(result)]

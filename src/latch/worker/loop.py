@@ -207,6 +207,8 @@ async def step(turn: Turn, agent: Agent) -> datetime | None:
             action_id = f"a{state.steps + 1}"
             plan = ActionPlanned(action_id=action_id, tool=tool, arguments=arguments)
             await turn.save(state, plan)
+            # Then do it right away. We still have the run, so nobody can have changed anything.
+            return await do(turn, agent, [*events, plan], apply(state, plan), plan, unsure=False)
         case Doubt(action_id):
             reason = "It was sent, but no result was saved"
             await turn.save(state, ActionUnsure(action_id=action_id, reason=reason))

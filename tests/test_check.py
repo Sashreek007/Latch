@@ -60,10 +60,10 @@ DAMAGE = {
         "Run next event: 13 in the table, 12 after the events"
     ],
     "UPDATE runs SET ticket = 1 WHERE id = %s": [
-        "The run has ticket 1, but Event 11 before it has 7"
+        "The run has ticket 1, but Event 11 before it has 4"
     ],
     "UPDATE events SET ticket = 1 WHERE seq = 7 AND run_id = %s": [
-        "Event 7 has ticket 1, but Event 6 before it has 4"
+        "Event 7 has ticket 1, but Event 6 before it has 2"
     ],
     "UPDATE events SET seq = 12 WHERE seq = 11 AND run_id = %s": ["An event is missing in between"],
     "UPDATE actions SET status = 'sent' WHERE action_id = 'a2' AND run_id = %s": [

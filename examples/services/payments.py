@@ -8,13 +8,13 @@ curl -X POST http://127.0.0.1:8001/lose-next-reply      make a refund, but say n
 from email.message import Message
 from typing import Any
 
-from examples.services.server import Reply, Service
+from examples.services.server import Reply, Service, port
 
 PAID_IN_CASH = {1044}
 
 
 class Payments(Service):
-    def __init__(self, port: int = 8001) -> None:
+    def __init__(self, port: int) -> None:
         super().__init__(port)
         self.replies: dict[str, tuple[dict[str, Any], Reply]] = {}  # by key, with the request
 
@@ -45,4 +45,4 @@ class Payments(Service):
 
 
 if __name__ == "__main__":
-    Payments().run()
+    Payments(port(8001)).run()

@@ -1,136 +1,148 @@
 # Latch
 
-Latch runs AI agents that survive crashes without doing the same thing twice.
+Latch is a Python library for AI agents that survive a crash. It saves each step in Postgres, so if a worker dies, another one goes on. And if nobody can say whether a payment or an email went out, Latch doesn't guess. It finds out, or it asks you.
 
-It's being rebuilt in Python. So far it can run one small example agent, with a model that follows a script. The first version, in TypeScript, is saved under the tag [`typescript-version`](https://github.com/Sashreek007/Latch/tree/typescript-version).
+![A worker is killed in the middle of a refund. Another one finishes it, and it's only paid once.](docs/demo.gif)
+
+That's a real recording of [`scripts/demo.sh`](scripts/demo.sh), with nothing cut out. Only the colors are added. The worker is killed right after the payment service has paid, and before the worker could write that down. The next worker only knows "it was sent". It sends the same request with the same key again, and the customer gets the money once.
+
+## The same crash, with other tools
+
+An agent refunds $8, ships a new mug or writes an email. Its worker sends the request, and then it's killed with `kill -9`. After a restart, how often did it really happen? I counted in the records of the services, not in what the agent says.
+
+| The worker dies, and | Action | Plain loop | LangGraph | DBOS | Latch |
+|---|---|---|---|---|---|
+| the request got lost | refund | once | once | once | once |
+| the request got lost | parcel | once | once | once | once |
+| the request got lost | email | once | once | once | once, and it asks a person |
+| the reply got lost | refund | **twice** | once | once | once |
+| the reply got lost | parcel | **twice** | once | once | once |
+| the reply got lost | email | **twice** | **twice** | **twice** | once, and it asks a person |
+| the request is late | refund | **twice** | once | once | once |
+| the request is late | parcel | **twice** | **twice** | **twice** | once |
+| the request is late | email | **twice** | **twice** | **twice** | once, and it asks a person |
+
+That's 100 runs for each box, so 3,600 crashes, with Latch 1.0.0, LangGraph 1.3.6 and DBOS 3.9.0 on 2027-01-02. Every single run is in [`compare/results.csv`](compare/results.csv), and the code for each version is one short file in [`compare/`](compare). They follow the documentation of each project, including keys and looking first. If you see a mistake in one, please tell me.
+
+Two things to know about these numbers:
+
+- **A late request takes 6 seconds here.** LangGraph and DBOS look for the parcel right after the restart, find nothing and ship another one. If they waited long enough first, they'd get it right too. Latch knows from the tool how late a request can be, so it waits for that.
+- **The person is a script.** It looks into the email service's own record once everything has arrived, so it's always right. A real person can be wrong, and then there can be two emails or none. If the email wasn't sent, Latch tells the agent, and the agent writes it again.
+
+So what does it mean?
+
+- **If a service takes a key, all three engines are equally good.** Then you don't need Latch for that.
+- **The difference is what has no key.** LangGraph and DBOS run an interrupted step again, and [both](https://docs.langchain.com/oss/python/langgraph/fault-tolerance#retry-boundaries-and-idempotency) [say so](https://docs.dbos.dev/architecture) in their documentation. Latch has saved that it was sent, so it waits, looks, or asks a person.
+- **That has a price.** A person has to look after each interrupted email, even if it was never sent.
+
+## Why this is hard
+
+If a worker sends something and hears nothing, there are three possible reasons: the request got lost, the reply got lost, or the request is still on its way. From the inside they look the same. If you try again, you may pay twice. If you don't, you may never pay.
+
+So each tool tells Latch what its service can do, and Latch does what's safe:
+
+| Kind | What the service offers | After a crash, Latch |
+|---|---|---|
+| `read` | It only looks at things | does it again |
+| `local` | It writes to your own tables, in the same Postgres | has nothing to do. It was saved together with the log, or not at all |
+| `keyed` | It takes a key and ignores repeats | sends it again with the same key |
+| `lookup` | You can ask if it happened | waits until it can't arrive any more, then asks |
+| `blind` | None of these | stops and asks a person |
+
+```python
+@tool(kind="keyed", key_lifetime=timedelta(hours=23), spends="refunds", ask_above=usd("50"))
+async def refund(key: str, order: int, amount: Money) -> str:
+    """Give a customer their money back."""
+    ...  # ask your payment service, and give it the key
+
+
+agent = Agent(
+    name="refunds",
+    model=Claude("claude-sonnet-5-6"),
+    tools=[refund],
+    budgets={"model": usd("0.50"), "refunds": usd("300")},
+)
+```
+
+That's nearly all you write. [Your own agent](examples/README.md#your-own-agent) has a complete one that runs without an account.
+
+Each action is saved before it's sent, and again when there's a result. A worker borrows a run for 30 seconds at a time, which is called a **lease**, and renews it while it works. If it dies, the lease ends, and another worker goes on. Postgres is the only server you need.
+
+**Money:** a run has a budget for the model and for its tools. The money is set aside before something is sent, in the same save, so a crash never loses track of it. **Approvals:** above an amount that you choose, a person has to say yes. The yes only counts for exactly this action.
+
+## How I know that it works
+
+**A crash lab.** It stops a worker at every place where that could matter: before and after each save, and before and after each request. It dies there, or freezes and wakes up later. 18,348 small cases run each night, and after each one, five promises are checked:
+
+1. Nothing is silently done twice.
+2. Nothing is silently lost.
+3. Only one worker at a time can change a run.
+4. Never more is spent than the budget allows.
+5. Nothing risky happens without a yes.
+
+18,293 of them keep all five. The other 55 are all in one known gap, which is the first point under [What it can't do](#what-it-cant-do).
+
+**Planted bugs.** A test that always passes is worth nothing. So there are nine bugs to plant in Latch, like a worker that saves without checking if it still has the run. The lab has to notice each of them, every night.
+
+```bash
+uv run latch-lab run --quick                                 # every place once, in about two minutes
+uv run latch-lab run --case keyed/reply-lost/plain --bug B2  # the story of one case, with a bug
+```
+
+## How fast it is
+
+A step is one call of the model or of a tool, with everything that Latch saves for it. Here, the model and the tools answer at once, so this is only what Latch adds:
+
+| | Apple M2 Pro | GitHub's Linux, 4 processors |
+|---|---|---|
+| One step, at the median | 9.6 ms | 7.9 ms |
+| 8 workers together | 409 steps a second | 330 steps a second |
+| After `kill -9`, until another worker goes on | 23.5 s at the median, 30.7 s at most | 24.6 s, 30.3 s |
+
+The last one is mostly waiting for the lease to end, which is 30 seconds. It can be shorter, but then a worker that's only slow loses its run more often.
 
 ## Try it
 
-You need [uv](https://docs.astral.sh/uv/), which installs Python and the libraries by itself, and [Docker](https://docs.docker.com/get-started/get-docker/) for the database.
+You need [uv](https://docs.astral.sh/uv/), which installs Python and the libraries by itself, and [Docker](https://docs.docker.com/get-started/get-docker/) for the database. No account and no key. Port 5432 has to be free, so stop your own Postgres if you have one.
 
 ```bash
-docker compose up --wait   # start Postgres
-uv run latch migrate       # create the tables
-uv run latch start support "Where is order 1042?"
-uv run latch work          # press Ctrl-C halfway, then type it again
+git clone https://github.com/Sashreek007/Latch.git
+cd Latch
+scripts/demo.sh
 ```
 
-`latch work` keeps looking for runs until you press Ctrl-C. Then it finishes the step it's in and gives its run back, so another worker can carry on right away. Press Ctrl-C again to stop at once. If a worker crashes, its run has to wait up to 30 seconds.
+It takes about ten seconds, after everything is downloaded. Then there's [a tour of the examples](examples/README.md): all five kinds of tools, budgets, approvals, and the same agent with Claude.
 
-Before Latch uses a tool, it saves that it's about to. So if a worker dies in the middle, the next one knows that the tool may have been used. A tool that only reads is simply used again. A tool for a service that recognizes a repeat gets a key from Latch. It's the same key for every try, so the service does it only once. If the service can't do that, but can be asked what it did, Latch waits until the request can't arrive any more, and then asks. It only sends it again if the service doesn't know about it. Any other tool could do harm the second time, so Latch doesn't use it again, and the run has to wait for a person.
+## What it can't do
 
-A tool that writes to your own tables never has that problem, if they're in the database that Latch uses. Then its change and Latch's event are saved together, or not at all. The second example does that. It needs the shop's own table, so create it once:
+- **Stop a request that's already leaving.** If a worker freezes in the last instant before it sends, and wakes up after another one has taken over, its request still goes out. With a key that's harmless. Without one, it can happen twice.
+- **Check what a service promises.** If it forgets a key too early, or says no and later yes to the same key, Latch can't know. An answer like "another request with this key is running" (409) isn't a no, so your tool shouldn't treat it as one.
+- **Settle an email alone.** After a crash in the middle of one, a person has to look, even if it never went out. In the comparison that was 300 questions, and 100 of them were about emails that were never sent.
+- **Tell somebody.** `latch waiting` lists the runs that need a person, but nobody gets a message.
+- **Replace Temporal or DBOS.** They can do much more, and many people rely on them. Latch looks closely at one problem.
 
-```bash
-docker compose exec -T postgres psql -U latch < examples/support/tables.sql
-uv run latch start notes "The handle of order 1042 is broken"
-uv run latch work
-```
+I built it to learn how this works, and it isn't used in production anywhere.
 
-If a run has an error, for example in a tool, the worker saves it and goes on with the other runs. It tries that run again after about 1, 2, 4, 8 seconds and so on, and later if the service asks for that. If the eighth try fails too, after two to three minutes, the run has to wait for a person. `latch waiting` lists all runs that need a person, and says why. If Postgres goes away, the worker tries to connect again every second, and carries on when it's back.
+## Similar projects
 
-A run that isn't finished after 50 steps is probably going in circles, so Latch stops it. It's in the list of `latch waiting` too.
+They had some of these ideas too, and it's worth looking at them:
 
-`uv run latch runs` lists all runs and where each one is. `uv run latch show` and a run's id prints everything that happened in it. `uv run latch check` and a run's id works out from these events how the run's tables have to look, and tells you if something doesn't fit.
-
-The third example makes a refund with a pretend payment service, which is a program of its own. So you need three terminals:
-
-```bash
-uv run python -m examples.services.payments
-uv run latch start refunds "My mug arrived broken"
-uv run latch work
-```
-
-Before you start the worker, tell the service to lose its next reply. It makes the refund, but says nothing. Latch gives up after 5 seconds and sends it again, and there's still only one refund:
-
-```bash
-curl -X POST http://127.0.0.1:8001/lose-next-reply
-curl http://127.0.0.1:8001   # what the service really did
-```
-
-With `/take-a-break` at the end, the service is too busy for 30 seconds, and it says so. Then Latch comes back after that, and not after a second. Each tool also has a time limit, which is 10 minutes if it doesn't say anything else.
-
-The fourth example sends a new mug with a pretend warehouse. It would ship two mugs for two requests, so Latch has to ask it. Make the next request 30 seconds late, and see that Latch doesn't ask too early:
-
-```bash
-uv run python -m examples.services.warehouse
-curl -X POST http://127.0.0.1:8002/delay-next-request
-uv run latch start replacements "My mug arrived broken"
-uv run latch work
-curl http://127.0.0.1:8002   # only one parcel, after about a minute
-```
-
-The fifth example sends an email, and nobody can ask that service what it has sent. If its reply gets lost, only a person can find out. You're the person:
-
-```bash
-uv run python -m examples.services.emails
-curl -X POST http://127.0.0.1:8003/lose-next-reply
-uv run latch start emails "My mug arrived broken"
-uv run latch work
-curl http://127.0.0.1:8003   # look if the customer got it
-uv run latch waiting         # shows what to type, with the run's id
-```
-
-With `latch answer` you say if it happened, and the run goes on. A run that was stopped, or that had eight errors, goes on with `latch continue`. It gets eight more tries and 50 more steps.
-
-An agent can say how much each of its runs may spend on what. Latch sets the money aside before anything is sent, so a crash never loses track of it. The agent `thrifty` has a pretend price for its model and a budget of 6 cents, which isn't enough for its second question:
-
-```bash
-uv run latch start thrifty "Where is order 1042?"
-uv run latch work
-uv run latch waiting         # says how much is left, and what to type
-```
-
-`latch continue` with `--add 0.50` gives the run 50 cents more. There can be a limit for all runs together too. If a run has its own budget with the same name, both count:
-
-```bash
-uv run latch budget refunds 1000
-uv run latch budgets         # with a run's id, also that run's own
-```
-
-A tool can say above which amount a person has to approve it. For the mug shop's refunds, that's $50. So this one waits for you, and nothing is sent before you say yes:
-
-```bash
-uv run python -m examples.services.payments
-uv run latch start big_refunds "All 20 mugs arrived broken"
-uv run latch work
-uv run latch waiting         # shows both commands, latch approve and latch refuse
-```
-
-The yes only counts for exactly this action. If its amount is changed after that, or the tool is, Latch doesn't send it and asks again.
-
-The agent `everything` uses all five tools in one run. Start all three services, and tell each one to lose its next reply.
-
-### With a real model
-
-So far, all models only followed a script. The agent `helper` asks Claude. That costs real money, usually one or two cents for each run, and the run's budget is 50 cents. It needs all three services and a sign-in:
-
-```bash
-ant auth login   # or set ANTHROPIC_API_KEY, ant CLI: https://platform.claude.com/docs/en/cli-sdks-libraries/cli/quickstart
-export LATCH_AGENTS=examples.support.claude
-uv run latch start helper "My mug from order 1042 arrived broken. I'd like my money back."
-uv run latch work
-```
-
-Two more customers to try. Claude may refund $220, but not without you, so `latch waiting` has something for you:
-
-```bash
-uv run latch start helper "All 20 mugs of order 1045 arrived broken. I'd like all my money back."
-uv run latch start helper "My mug from order 1042 arrived broken. Please send me a new one, and write me an email when it's on its way."
-```
-
-A worker only takes the runs of agents that it knows, which are those in `LATCH_AGENTS`. All other runs stay ready for another worker.
-
-It's Claude Sonnet, unless `CLAUDE_MODEL` says `claude-opus-5-6`. If Claude says no, or its answer is cut off, the run waits for a person. What Claude is told is saved with each run, so you can edit the agent while its runs are still going.
+- [Sluice](https://github.com/samarthamp/Sluice-Durable-Agents) also sorts tools by what they do, and undoes the steps of a path that the agent has left.
+- [durable-agent-workflows](https://github.com/harizibamv/durable-agent-workflows) is an engine in Go for weekly payouts, with approvals that can take a day, and load tests.
+- [Bide](https://github.com/bide-ai/bide) is a Go library that also stops if nobody knows what happened. Its approvals are signed.
+- [rewind](https://github.com/kokinedo/rewind) can start a second run from any step of a first one. It has a simulator with planted bugs too.
 
 ## Working on it
 
 ```bash
-scripts/check.sh           # check the style, the types and which folder uses which
-uv run pytest              # run the tests. They need no sign-in.
-uv run latch-lab run --quick   # crash a worker at every place, in about a minute
+scripts/check.sh           # the style, the types and which folder uses which
+uv run pytest              # needs no sign-in
+uv run latch-lab speed     # the numbers above, in about five minutes
+uv run --group compare python -m compare.crash --runs 1                # a small round of the comparison
 ASK_CLAUDE=yes uv run pytest tests/test_stories.py   # with the real Claude, for about 5 cents
 ```
+
+The first version of Latch, in TypeScript, is saved under the tag [`typescript-version`](https://github.com/Sashreek007/Latch/tree/typescript-version).
 
 ## License
 

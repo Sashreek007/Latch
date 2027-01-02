@@ -42,9 +42,9 @@ async def both(
 @pytest.mark.parametrize(
     ("bug", "case", "promises"),
     [
-        ("B1", Case("keyed", freeze=15), {THREE, TABLES}),  # right after it has paid
+        ("B1", Case("keyed", freeze=13), {THREE, TABLES}),  # right after it has paid
         ("B2", Case("keyed", "reply-lost"), {ONE}),
-        ("B2", Case("keyed", crashes=(15,)), {ONE}),
+        ("B2", Case("keyed", crashes=(13,)), {ONE}),
         ("B3", Case("blind", "late"), {ONE}),
         ("B4", Case("lookup", "late"), {ONE}),
         ("B5", Case("blind", "reply-lost"), {ONE}),
