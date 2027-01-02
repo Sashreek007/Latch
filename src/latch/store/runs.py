@@ -51,8 +51,8 @@ async def append(
         seq: int = row[0]
         await actions.update(connection, run_id, event)
         await connection.execute(
-            "INSERT INTO events (run_id, seq, data) VALUES (%s, %s, %s)",
-            [run_id, seq, to_json(event)],
+            "INSERT INTO events (run_id, seq, data, ticket) VALUES (%s, %s, %s, %s)",
+            [run_id, seq, to_json(event), ticket],
         )
     return seq
 

@@ -6,6 +6,8 @@ from psycopg.errors import ForeignKeyViolation, NotNullViolation, UniqueViolatio
 
 from latch.core.events import Event, RunFinished, RunStarted, from_json, to_json
 
+pytestmark = pytest.mark.tables_by_hand
+
 STARTED = RunStarted(agent="support", task="My mug arrived broken")
 FINISHED = RunFinished(answer="A new mug is on its way.")
 

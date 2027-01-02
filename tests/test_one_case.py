@@ -152,6 +152,7 @@ async def test_the_record_only_knows_the_past() -> None:
     assert [payment.key for payment in service.record()] == ["a", "b"]
 
 
+@pytest.mark.tables_by_hand
 async def test_tells_which_errors_could_not_be_saved(workers: tuple[AsyncConnection, ...]) -> None:
     play = Play(Case("read", freeze=4), *workers)
 
