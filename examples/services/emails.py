@@ -10,15 +10,12 @@ curl -X POST http://127.0.0.1:8003/lose-next-reply      send an email, but say n
 from email.message import Message
 from typing import Any
 
-from examples.services.server import Reply, Service
+from examples.services.server import Reply, Service, port
 
 NO_ADDRESS = {1044}
 
 
 class Emails(Service):
-    def __init__(self, port: int = 8003) -> None:
-        super().__init__(port)
-
     def answer(self, headers: Message, body: dict[str, Any]) -> Reply:
         """Sends an email to the customer of an order."""
         order, text = body["order"], body["text"]
@@ -32,4 +29,4 @@ class Emails(Service):
 
 
 if __name__ == "__main__":
-    Emails().run()
+    Emails(port(8003)).run()

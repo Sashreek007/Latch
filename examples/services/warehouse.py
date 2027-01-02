@@ -11,15 +11,12 @@ curl -X POST http://127.0.0.1:8002/delay-next-request   the next request arrives
 from email.message import Message
 from typing import Any
 
-from examples.services.server import Reply, Service
+from examples.services.server import Reply, Service, port
 
 SOLD_OUT = {1044}
 
 
 class Warehouse(Service):
-    def __init__(self, port: int = 8002) -> None:
-        super().__init__(port)
-
     def answer(self, headers: Message, body: dict[str, Any]) -> Reply:
         """Ships a new mug for an order."""
         order, reference = body["order"], body["reference"]
@@ -33,4 +30,4 @@ class Warehouse(Service):
 
 
 if __name__ == "__main__":
-    Warehouse().run()
+    Warehouse(port(8002)).run()
