@@ -58,6 +58,21 @@ uv run latch work
 curl http://127.0.0.1:8002   # only one parcel, after about a minute
 ```
 
+The fifth example sends an email, and nobody can ask that service what it has sent. If its reply gets lost, only a person can find out. You're the person:
+
+```bash
+uv run python -m examples.services.emails
+curl -X POST http://127.0.0.1:8003/lose-next-reply
+uv run latch start emails "My mug arrived broken"
+uv run latch work
+curl http://127.0.0.1:8003   # look if the customer got it
+uv run latch waiting         # shows what to type, with the run's id
+```
+
+With `latch answer` you say if it happened, and the run goes on. A run that was stopped, or that had five errors, goes on with `latch continue`. It gets five more tries and 50 more steps.
+
+The agent `everything` uses all five tools in one run. Start all three services, and tell each one to lose its next reply.
+
 ## Working on it
 
 ```bash

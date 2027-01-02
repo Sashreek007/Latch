@@ -70,3 +70,19 @@ emails = Agent(
     ),
     tools=[send_email],
 )
+
+everything = Agent(
+    name="everything",
+    model=ScriptedModel(
+        [
+            UseTool(tool="look_up_order", arguments={"order": 1042}),
+            UseTool(tool="add_note", arguments={"order": 1042, "text": "The handle is broken"}),
+            UseTool(tool="refund", arguments={"order": 1042, "dollars": 8}),
+            UseTool(tool="ship_replacement", arguments={"order": 1042}),
+            UseTool(tool="send_email", arguments={"order": 1042, "text": "Sorry for the mug!"}),
+            Answer(text="You get your $8 back, and a new mug is on its way."),
+        ],
+        wait=1,
+    ),
+    tools=[look_up_order, add_note, refund, ship_replacement, send_email],
+)
