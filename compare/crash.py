@@ -1,17 +1,18 @@
 """The same crash for every version of the agent. Then we count what really happened.
 
-uv run python -m compare.crash            100 runs for each box of the table
-uv run python -m compare.crash --runs 1   a quick look
+uv run --group compare python -m compare.crash --runs 1   a quick look, in about a minute
+uv run --group compare python -m compare.crash --save     100 runs for each box of the table
 
 Each time, a worker is killed at the same moment, with `kill -9`. Then it's started again, and the
 agent goes on. What counts is the service's own record, and not what the agent says.
 """
 
+import csv
 import sys
 from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import ExitStack
-from dataclasses import dataclass
+from dataclasses import astuple, dataclass, fields
 from datetime import date
 from importlib import metadata
 from itertools import product
@@ -24,6 +25,7 @@ from psycopg import connect
 
 from compare.lane import Lane, Program, open_lane, wait_until
 from compare.shop import Task
+from crashlab.machine import machine
 
 Moment = Literal["the request got lost", "the reply got lost", "the request is late"]
 TROUBLE: dict[Moment, str] = {  # the worker can't tell them apart: it sent something, and then died
@@ -31,9 +33,10 @@ TROUBLE: dict[Moment, str] = {  # the worker can't tell them apart: it sent some
     "the reply got lost": "lose-next-reply",
     "the request is late": "delay-next-request",
 }
-LANES = 8  # that many crashes at the same time
+LANES = 12  # that many crashes at the same time. Most of the time, they only wait.
 LATCH = str(Path(sys.executable).parent / "latch")
-RESULTS = Path(__file__).parent / "results"
+FOLDER = Path(__file__).parent
+LIBRARIES = ("latch", "langgraph", "langgraph-checkpoint-postgres", "dbos")
 
 
 @dataclass(frozen=True)
@@ -115,6 +118,8 @@ def with_latch(scene: Scene) -> bool:
 
 ENGINES: dict[str, Callable[[Scene], bool]] = {
     "Plain loop": start_again("compare.plain_loop"),
+    "LangGraph": start_again("compare.with_langgraph"),
+    "DBOS": start_again("compare.with_dbos"),
     "Latch": with_latch,
 }
 
@@ -158,9 +163,7 @@ def in_words(results: Sequence[Result]) -> str:
     return text
 
 
-def table(results: Sequence[Result], runs: int) -> str:
-    libraries = ("latch",)
-    versions = ", ".join(f"{name} {metadata.version(name)}" for name in libraries)
+def table(results: Sequence[Result]) -> str:
     lines = [
         "| The worker dies, and | Action | " + " | ".join(ENGINES) + " |",
         "|---" * (len(ENGINES) + 2) + "|",
@@ -171,17 +174,32 @@ def table(results: Sequence[Result], runs: int) -> str:
             for engine in ENGINES
         ]
         lines.append(f"| {moment} | {task} | " + " | ".join(boxes) + " |")
-    return "\n".join(lines) + f"\n\n{runs} runs for each box. {date.today()}, {versions}\n"
+    return "\n".join(lines)
+
+
+def save(results: Sequence[Result], text: str) -> None:
+    """The table for people, and each single run for everyone who wants to count again."""
+    FOLDER.joinpath("results.md").write_text(text)
+    with FOLDER.joinpath("results.csv").open("w", newline="") as file:
+        writer = csv.writer(file)
+        writer.writerow([field.name for field in fields(Result)])
+        writer.writerows(astuple(result) for result in results)
 
 
 def main(
-    runs: Annotated[int, typer.Option(help="How many for each box of the table.")] = 100,
+    runs: Annotated[int, typer.Option(help="For each box of the table.")] = 100,
+    keep: Annotated[bool, typer.Option("--save", help="Also write compare/results.md.")] = False,
 ) -> None:
     """Crash all versions, and print the table."""
+    versions = ", ".join(f"{library} {metadata.version(library)}" for library in LIBRARIES)
     total = runs * len(ENGINES) * len(TROUBLE) * len(get_args(Task))
     with typer.progressbar(length=total, label="Crashing", file=sys.stderr) as bar:
         results = crash_all(runs, lambda: bar.update(1))
-    typer.echo(table(results, runs))
+    text = f"{table(results)}\n\n{runs} runs for each box, on {date.today()}.\n\n"
+    text += f"{versions}. {machine()}.\n"
+    typer.echo(text)
+    if keep:
+        save(results, text)
     if any(result.engine == "Latch" and result.times != 1 for result in results):
         typer.echo("Latch did something twice, or never.", err=True)
         raise typer.Exit(1)
