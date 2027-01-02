@@ -82,7 +82,7 @@ def speed(
     workers: Annotated[int, typer.Option(help="How many work together.")] = 8,
     runs: Annotated[int, typer.Option(help="For them, with 21 steps each.")] = 200,
 ) -> None:
-    """Measure how fast Latch is, with real workers. Takes about five minutes."""
+    """Measure how fast Latch is, with real workers. Takes about seven minutes."""
     typer.echo(in_words(asyncio.run(measure(kills, lease, workers, runs))))
     typer.echo(f"\n{date.today()}, latch {metadata.version('latch')}. {machine()}.")
 

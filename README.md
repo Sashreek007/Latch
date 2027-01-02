@@ -155,7 +155,7 @@ They had some of these ideas too, and it's worth looking at them:
 ```bash
 scripts/check.sh           # the style, the types and which folder uses which
 uv run pytest              # needs no sign-in
-uv run latch-lab speed     # the numbers above, in about five minutes
+uv run latch-lab speed     # the numbers above, in about seven minutes
 uv run --group compare python -m compare.crash --runs 1                # a small round of the comparison
 ASK_CLAUDE=yes uv run pytest tests/test_stories.py   # with the real Claude, for about 5 cents
 ```

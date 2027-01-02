@@ -236,7 +236,7 @@ async def ask_github(github: GitHub, back: str, code: str, proof: str) -> tuple[
             headers={"Accept": "application/json"},
         )
         said = answer.raise_for_status().json()
-        if "access_token" not in said:  # GitHub sends a problem with the number 200 too
+        if "access_token" not in said:  # a problem doesn't always have another number than 200
             raise LookupError(said.get("error", "no token"))
         account = await client.get(
             f"{github.api}/user", headers={"Authorization": f"Bearer {said['access_token']}"}

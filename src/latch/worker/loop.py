@@ -145,10 +145,14 @@ async def take_a_turn(
             wake_at = await step(turn, agents[agent_name])
             heartbeat.cancel()
     except ExceptionGroup as group:
+        # Something may have been stopped in the middle of a save. Without this, the connection
+        # stays in that broken transaction, and can't do anything else.
+        await connection.rollback()
         # A TaskGroup wraps every error, so take it out again.
         await try_later(turn, group.exceptions[0], failed)
         return True
     except asyncio.CancelledError:  # somebody pressed Ctrl-C twice
+        await connection.rollback()
         await put_back(connection, run_id, ticket, await clock.now())
         raise
 

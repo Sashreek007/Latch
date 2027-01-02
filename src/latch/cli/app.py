@@ -187,10 +187,17 @@ def start_the_page(
             fail(f"Can't use port {port}: {why}. Try another one: latch web --port {port + 1}")
         place.listen()  # from now on, nobody is turned away, only asked to wait
         typer.echo(f"Until Ctrl-C, the page is here: {login.link or login.address}")
-        # It doesn't write down who asks for what, because the secret from the link would be in it.
-        config = uvicorn.Config(create_app(agents, login), log_level="warning", access_log=False)
+        web = create_app(agents, login, is_ending=lambda: server.should_exit)
+        server = uvicorn.Server(
+            uvicorn.Config(
+                web,
+                log_level="warning",
+                access_log=False,  # or else the secret from the link is written down
+                timeout_graceful_shutdown=2,  # seconds, for a browser that doesn't read any more
+            )
+        )
         with suppress(KeyboardInterrupt):
-            uvicorn.Server(config).run([place])
+            server.run([place])
 
 
 def read_login(host: str, port: int) -> "Login":

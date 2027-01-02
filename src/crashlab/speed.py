@@ -4,12 +4,14 @@ All times come from Postgres, which writes down when each event was saved.
 """
 
 import asyncio
+import json
 import os
 import random
+import socket
 import subprocess
 import sys
 from collections.abc import Awaitable, Callable, Generator
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, nullcontext
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from functools import partial
@@ -17,6 +19,7 @@ from pathlib import Path
 from statistics import median, quantiles
 from uuid import UUID
 
+import httpx2
 from psycopg import AsyncConnection
 
 from crashlab.database import own_database
@@ -26,6 +29,8 @@ from latch.store.migrate import migrate
 from latch.store.runs import start
 
 AT_ONCE = 10  # kills in one round. Each round takes a bit longer than a lease.
+PAGES = 10  # browsers that follow a run
+ROUNDS = 5  # with and without pages in turns, because a computer isn't always equally fast
 
 
 @contextmanager
@@ -71,20 +76,59 @@ async def one_step(connection: AsyncConnection, address: str, runs: int) -> list
     return [float(took) for (took,) in await cursor.fetchall() if took is not None]
 
 
-async def together(connection: AsyncConnection, address: str, how_many: int, runs: int) -> float:
-    """How many steps a second these workers do, if there's always something to do."""
+async def together(
+    connection: AsyncConnection, address: str, how_many: int, runs: int, pages: int = 0
+) -> tuple[float, list[float]]:
+    """How many steps a second these workers do, if there's always something to do.
+
+    And how late each event was in the browser, in seconds, if somebody has pages open.
+    """
     begin = await PostgresClock(connection).now() + timedelta(seconds=5)  # all at the same moment
-    for _ in range(runs):
-        await start(connection, busy.new_run("Go"), begin)
-    with workers(address, how_many):
-        await until(lambda: all_done(connection))
+    ids = [await start(connection, busy.new_run("Go"), begin) for _ in range(runs)]
+    with the_page(address) if pages else nullcontext("") as link:
+        async with asyncio.TaskGroup() as tasks:
+            followed = [
+                tasks.create_task(follow(connection, link, run_id)) for run_id in ids[:pages]
+            ]
+            with workers(address, how_many):
+                await until(lambda: all_done(connection))
     cursor = await connection.execute(
         "SELECT count(*) / extract(epoch FROM max(at) - %(begin)s) FROM events"
         " WHERE type = 'action_settled' AND at > %(begin)s",
         {"begin": begin},
     )
     [(speed,)] = await cursor.fetchall()
-    return float(speed)
+    return float(speed), [late for page in followed for late in page.result()]
+
+
+@contextmanager
+def the_page(address: str) -> Generator[str]:
+    """Starts the normal `latch web`, and gives you the link that signs you in."""
+    with socket.create_server(("127.0.0.1", 0)) as free:
+        port = free.getsockname()[1]
+    command = [Path(sys.executable).parent / "latch", "web", "--port", str(port)]
+    settings = {**os.environ, "LATCH_DATABASE_URL": address}
+    with subprocess.Popen(command, env=settings, stdout=subprocess.PIPE, text=True) as server:
+        assert server.stdout is not None
+        try:
+            yield server.stdout.readline().split()[-1]
+        finally:
+            server.kill()
+
+
+async def follow(connection: AsyncConnection, link: str, run_id: UUID) -> list[float]:
+    """Does what a browser does, until the run is over. How late was each event, in seconds?"""
+    late: list[float] = []
+    async with httpx2.AsyncClient(timeout=60, trust_env=False) as browser:
+        await browser.get(link)
+        address = httpx2.URL(link).join(f"/api/runs/{run_id}/events")
+        async with browser.stream("GET", address) as answer:
+            async for line in answer.aiter_lines():
+                if line.startswith("data: "):
+                    now = await PostgresClock(connection).now()
+                    for event in json.loads(line.removeprefix("data: "))["events"]:
+                        late.append((now - datetime.fromisoformat(event["at"])).total_seconds())
+    return late[1:]  # the first event was there before the page
 
 
 async def recovery(
@@ -149,9 +193,13 @@ class Speed:
     workers: int
     lease: float
     recovery: list[float]  # seconds
+    watched: float  # steps a second, while pages are open
+    late: list[float]  # seconds, until an event is in the browser
 
 
-async def measure(kills: int, lease: float, how_many: int, runs: int) -> Speed:
+async def measure(
+    kills: int, lease: float, how_many: int, runs: int, rounds: int = ROUNDS
+) -> Speed:
     """Each measurement has a database of its own, so that nothing is left from the one before."""
 
     async def alone[T](work: Callable[[AsyncConnection, str], Awaitable[T]]) -> T:
@@ -160,12 +208,23 @@ async def measure(kills: int, lease: float, how_many: int, runs: int) -> Speed:
                 await migrate(connection)
                 return await work(connection, address)
 
+    unwatched: list[float] = []
+    watched: list[float] = []
+    late: list[float] = []
+    for _ in range(rounds):
+        speed, _ = await alone(partial(together, how_many=how_many, runs=runs))
+        unwatched.append(speed)
+        speed, seen = await alone(partial(together, how_many=how_many, runs=runs, pages=PAGES))
+        watched.append(speed)
+        late += seen
     return Speed(
         steps=await alone(partial(one_step, runs=max(runs // 8, 1))),
-        together=await alone(partial(together, how_many=how_many, runs=runs)),
+        together=median(unwatched),
         workers=how_many,
         lease=lease,
         recovery=await alone(partial(recovery, kills=kills, lease=lease)),
+        watched=median(watched),
+        late=late,
     )
 
 
@@ -176,6 +235,9 @@ def in_words(speed: Speed) -> str:
         f"One step:     {median(speed.steps):.1f} ms in the middle, 95 of 100 below {most:.1f} ms"
         f" ({len(speed.steps):,} steps)\n"
         f"Together:     {speed.together:.0f} steps a second with {speed.workers} workers\n"
+        f"With pages:   {speed.watched:.0f} steps a second while {PAGES} browsers follow a run\n"
+        f"In a browser: {median(speed.late):.1f} s after it's saved in the middle,"
+        f" {max(speed.late):.1f} s at most ({len(speed.late):,} events)\n"
         f"After a kill: {middle:.1f} s in the middle, {slowest:.1f} s at most"
         f" ({len(speed.recovery)} kills, with a lease of {speed.lease:g} s)"
     )
