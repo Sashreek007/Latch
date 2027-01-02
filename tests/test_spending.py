@@ -10,6 +10,7 @@ import pytest
 from psycopg import AsyncConnection
 
 from latch.core.events import (
+    MODEL,
     ActionSent,
     ActionSettled,
     EmptyBudget,
@@ -21,8 +22,8 @@ from latch.core.events import (
 )
 from latch.core.money import Money, usd
 from latch.core.person import go_on
-from latch.core.steps import MODEL, Answer, UseTool
-from latch.models.model import Reply
+from latch.core.steps import Answer, UseTool
+from latch.models.model import NoAnswer, Reply
 from latch.models.scripted import ScriptedModel
 from latch.store.budgets import share
 from latch.store.runs import decide, history, start
@@ -296,6 +297,14 @@ async def test_a_bill_thats_too_high_makes_the_run_wait(database: AsyncConnectio
     # The last answer was too expensive as well, but after it there's nothing left to pay for.
     assert (await history(database, run_id))[-1] == RunFinished(answer="Done")
     assert await budget(database, run_id, MODEL) == (0, usd("0.50"))
+
+
+async def test_a_no_from_the_model_has_a_price_too(database: AsyncConnection) -> None:
+    run_id = await new_run(database, model="1")
+    script = [NoAnswer("It can't help with that")]
+    agent = Agent("refunds", ScriptedModel(script, most=usd("0.10"), price=usd("0.03")), [])
+    await finish(database, PretendClock(), agent)
+    assert await budget(database, run_id, MODEL) == (0, usd("0.03"))
 
 
 async def test_a_model_that_costs_money_needs_a_budget(database: AsyncConnection) -> None:

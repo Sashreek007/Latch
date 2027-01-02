@@ -4,10 +4,10 @@ from collections.abc import Sequence
 import pytest
 from psycopg import AsyncConnection
 
-from latch.core.events import ActionPlanned, ActionSettled, Event, RunFinished, RunStarted
+from latch.core.events import MODEL, ActionPlanned, ActionSettled, Event, RunFinished, RunStarted
 from latch.core.money import NOTHING, Money
-from latch.core.steps import MODEL, Answer, UseTool
-from latch.models.model import Reply
+from latch.core.steps import Answer, UseTool
+from latch.models.model import NoAnswer, Reply
 from latch.models.scripted import ScriptedModel
 from latch.store.runs import history, start
 from latch.worker.loop import Agent
@@ -55,12 +55,14 @@ async def test_a_new_one_carries_on_after_a_crash() -> None:
     assert await ScriptedModel([LOOK_UP, ANSWER]).ask(EVENTS) == Reply(ANSWER)
 
 
-async def test_a_call_that_failed_was_no_answer() -> None:
-    refused = ActionSettled(action_id="a1", outcome="refused", result="Too many questions")
+async def test_a_no_is_in_the_script_too() -> None:
+    no = NoAnswer("I can't help with that")
+    refused = ActionSettled(action_id="a1", outcome="refused", result=no.reason)
     asked_again = ActionPlanned(action_id="a2", tool=MODEL, arguments={})
 
-    model = ScriptedModel([LOOK_UP, ANSWER])
-    assert await model.ask([STARTED, ASK, refused, asked_again]) == Reply(LOOK_UP)
+    model = ScriptedModel([no, ANSWER])
+    assert await model.ask([STARTED, ASK]) == Reply(no)
+    assert await model.ask([STARTED, ASK, refused, asked_again]) == Reply(ANSWER)
 
 
 async def test_the_same_question_gets_the_same_answer() -> None:

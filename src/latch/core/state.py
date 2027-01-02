@@ -7,6 +7,7 @@ from typing import Literal
 
 from latch.core.actions import ActionStatus
 from latch.core.events import (
+    MODEL,
     ActionPlanned,
     ActionSent,
     ActionSettled,
@@ -43,7 +44,7 @@ class RunState:
     last_result: str | None = None
     failed_tries: int = 0  # since the last time that something worked
     last_problem: str | None = None  # why the last one failed
-    too_much: str | None = None  # an action cost more than we held for it, and nobody has seen it
+    trouble: str | None = None  # a person has to see this before the next step
     empty: EmptyBudget | None = None  # the run waits because this has run out
 
 
@@ -69,22 +70,24 @@ def apply(state: RunState, event: Event) -> RunState:
             return replace(state, action_status="unsure", failed_tries=tries, last_problem=reason)
         case TryFailed(reason=reason):
             return replace(state, failed_tries=state.failed_tries + 1, last_problem=reason)
-        case ActionSettled(cost=cost):
+        case ActionSettled(outcome=outcome, cost=cost):
             tool = state.open_action.tool if state.open_action else None
-            too_much = state.too_much
+            trouble = None
             if cost is not None and state.held is not None and cost > state.held:
-                most = in_dollars(state.held)
-                too_much = f"{tool} cost ${in_dollars(cost)}, and only ${most} was held"
+                most = in_dollars(state.held)  # so our limits can't be trusted
+                trouble = f"{tool} cost ${in_dollars(cost)}, and only ${most} was held"
+            if tool == MODEL and outcome != "happened":  # asking again at once would cost the same
+                trouble = f"The model gave no answer. {event.result}"
             return replace(
                 state,
                 open_action=None,
                 action_status="settled",
                 steps=state.steps + 1,
                 last_tool=tool,
-                last_outcome=event.outcome,
+                last_outcome=outcome,
                 last_result=event.result,
                 failed_tries=0,
-                too_much=too_much,
+                trouble=trouble,
             )
         case RunWaiting(empty=empty):
             return replace(state, status="waiting", empty=empty)
@@ -94,7 +97,7 @@ def apply(state: RunState, event: Event) -> RunState:
                 status="ready",
                 failed_tries=0,
                 steps_before=state.steps,
-                too_much=None,
+                trouble=None,
                 empty=None,
             )
         case RunFinished():

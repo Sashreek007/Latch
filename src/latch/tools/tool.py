@@ -11,10 +11,9 @@ from psycopg import AsyncConnection
 from pydantic import AfterValidator, BaseModel, ValidationError, create_model
 
 from latch.core.actions import Found, NotFound
-from latch.core.events import Arguments, Hold
+from latch.core.events import MODEL, Arguments, Hold
 from latch.core.money import Money, usd
 from latch.core.settle import Kind
-from latch.core.steps import MODEL
 
 # These kinds get their first argument from Latch. The model never hears about it.
 FIRST: dict[Kind, tuple[str, type]] = {

@@ -13,6 +13,7 @@ from psycopg import AsyncConnection, OperationalError
 
 from latch.core.actions import DidNotHappen, Found, Refused, StillUnsure, TryLater
 from latch.core.events import (
+    MODEL,
     ActionPlanned,
     ActionSent,
     ActionSettled,
@@ -28,8 +29,8 @@ from latch.core.money import NOTHING, Money
 from latch.core.retry import pause
 from latch.core.settle import AskPerson, LookUp, SendAgain, WaitUntil, settle
 from latch.core.state import RunState, apply, fold
-from latch.core.steps import MODEL, Do, Doubt, Finish, Plan, Stop, Wait, next_step
-from latch.models.model import Model, NotBilled
+from latch.core.steps import Do, Doubt, Finish, Plan, Stop, Wait, next_step
+from latch.models.model import Model, NoAnswer, NotBilled
 from latch.store.budgets import NotEnough
 from latch.store.clock import Clock
 from latch.store.runs import LostLease, append, claim, history, lock, put_back, renew
@@ -282,11 +283,15 @@ async def ask(
         await turn.save(state, ActionSent(action_id=action_id, hold=hold))
     except NotEnough as problem:  # so the model can't be asked what to do about it
         return await turn.save(state, RunWaiting(reason=str(problem), empty=problem.empty))
-    try:
-        reply = await within(ASK_WITHIN, model.ask(events))
-    except (DidNotHappen, Refused) as no:
-        return await turn.save(state, said_no(action_id, no))
-    await turn.save(state, happened(action_id, reply.step.model_dump_json(), reply.cost))
+    reply = await within(ASK_WITHIN, model.ask(events))
+    if isinstance(reply.step, NoAnswer):
+        outcome, result = "refused", reply.step.reason
+    else:
+        outcome, result = "happened", reply.step.model_dump_json()
+    await turn.save(
+        state,
+        ActionSettled(action_id=action_id, outcome=outcome, result=result, cost=reply.cost),
+    )
 
 
 async def within[T](limit: timedelta, call: Awaitable[T]) -> T:
@@ -301,8 +306,8 @@ async def within[T](limit: timedelta, call: Awaitable[T]) -> T:
         raise  # the tool gave up by itself
 
 
-def happened(action_id: str, result: object, cost: Money | None = None) -> ActionSettled:
-    return ActionSettled(action_id=action_id, outcome="happened", result=str(result), cost=cost)
+def happened(action_id: str, result: object) -> ActionSettled:
+    return ActionSettled(action_id=action_id, outcome="happened", result=str(result))
 
 
 def said_no(action_id: str, no: DidNotHappen | Refused) -> ActionSettled:

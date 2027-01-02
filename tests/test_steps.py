@@ -3,12 +3,14 @@ from dataclasses import replace
 import pytest
 
 from latch.core.events import (
+    MODEL,
     ActionPlanned,
     ActionSent,
     ActionSettled,
     ActionUnsure,
     Event,
     Outcome,
+    PersonDecided,
     RunFinished,
     RunStarted,
     RunStopped,
@@ -17,7 +19,6 @@ from latch.core.events import (
 )
 from latch.core.state import RunState, fold
 from latch.core.steps import (
-    MODEL,
     Answer,
     Do,
     Doubt,
@@ -76,12 +77,19 @@ def test_a_result_goes_back_to_the_model(result: str) -> None:
 
 @pytest.mark.parametrize("outcome", ["refused", "did_not_happen"])
 def test_the_model_decides_what_to_do_after_a_no(outcome: Outcome) -> None:
-    tool_said_no = [*ended(ASK, WANTS_LOOK_UP), *ended(LOOK_UP, "The shop is closed", outcome)]
-    assert next_step(fold([STARTED, *tool_said_no])) == Plan(MODEL, {})
+    no = ActionSettled(action_id="a2", outcome=outcome, result="No such order")
+    wanted = [STARTED, *ended(ASK, WANTS_LOOK_UP), LOOK_UP, ActionSent(action_id="a2")]
+    assert next_step(fold([*wanted, no])) == Plan(MODEL, {})
 
-    # The second text looks like an answer, but the model never gave it.
-    for text in ("Too many questions", ANSWER):
-        assert next_step(fold([STARTED, *ended(ASK, text, outcome)])) == Plan(MODEL, {})
+
+def test_if_the_model_says_no_a_person_decides() -> None:
+    no = ActionSettled(action_id="a1", outcome="refused", result="I can't help with that")
+    asked = [STARTED, ASK, ActionSent(action_id="a1"), no]
+    wait = Wait("The model gave no answer. I can't help with that")
+    assert next_step(fold(asked)) == wait
+
+    waits = [RunWaiting(reason=wait.reason), PersonDecided(decision="go_on")]
+    assert next_step(fold([*asked, *waits])) == Plan(MODEL, {})
 
 
 def test_an_answer_finishes_the_run() -> None:
@@ -151,11 +159,11 @@ def test_every_success_gives_eight_new_tries() -> None:
     assert next_step(fold(answered)) == Plan("look_up_order", {"order": 1042})
 
 
-def test_waits_if_something_was_too_expensive() -> None:
+def test_waits_if_a_person_has_to_see_something() -> None:
     dear = "model cost $0.25, and only $0.10 was held"
     for before in (AFTER_THE_MODEL, AFTER_THE_TOOL):
-        assert next_step(replace(before, too_much=dear)) == Wait(dear)
-    finished = replace(AFTER_THE_MODEL, last_result=ANSWER, too_much=dear)
+        assert next_step(replace(before, trouble=dear)) == Wait(dear)
+    finished = replace(AFTER_THE_MODEL, last_result=ANSWER, trouble=dear)
     assert isinstance(next_step(finished), Finish)  # there's nothing left to pay for
 
 

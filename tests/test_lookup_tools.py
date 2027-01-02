@@ -14,6 +14,7 @@ from examples.support import tools
 from examples.support.agent import replacements
 from latch.core.actions import DidNotHappen, Found, NotFound, Refused
 from latch.core.events import (
+    MODEL,
     ActionPlanned,
     ActionSent,
     ActionSettled,
@@ -24,7 +25,7 @@ from latch.core.events import (
     RunWaiting,
     TryFailed,
 )
-from latch.core.steps import MODEL, Answer, UseTool
+from latch.core.steps import Answer, UseTool
 from latch.models.scripted import ScriptedModel
 from latch.store.runs import LEASE, append, history, overview, start
 from latch.tools.tool import tool

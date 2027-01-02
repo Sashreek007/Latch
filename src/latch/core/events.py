@@ -34,6 +34,9 @@ Text = Annotated[str, AfterValidator(_storable)]
 Arguments = Annotated[dict[str, JsonValue], AfterValidator(_all_storable)]
 
 
+# Asking the model is an action like any other. This is the name of its tool.
+MODEL = "model"
+
 # How an action can end. There's no word for "unsure" here, because then it hasn't ended.
 Outcome = Literal["happened", "did_not_happen", "refused"]
 

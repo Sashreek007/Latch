@@ -11,6 +11,7 @@ from psycopg.pq import TransactionStatus
 
 from latch.core.actions import DidNotHappen, Refused
 from latch.core.events import (
+    MODEL,
     ActionPlanned,
     ActionSent,
     ActionSettled,
@@ -24,7 +25,7 @@ from latch.core.events import (
     to_json,
 )
 from latch.core.state import Status
-from latch.core.steps import MODEL, Answer, UseTool
+from latch.core.steps import Answer, UseTool
 from latch.models.scripted import ScriptedModel
 from latch.store.runs import LEASE, append, claim, history, start
 from latch.tools.tool import tool

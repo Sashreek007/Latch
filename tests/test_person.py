@@ -3,6 +3,7 @@ from dataclasses import replace
 import pytest
 
 from latch.core.events import (
+    MODEL,
     ActionPlanned,
     ActionSent,
     ActionSettled,
@@ -18,7 +19,6 @@ from latch.core.events import (
 from latch.core.money import usd
 from latch.core.person import NoQuestion, answer, can_answer, can_go_on, go_on
 from latch.core.state import RunState, apply, fold
-from latch.core.steps import MODEL
 
 EMAIL = ActionPlanned(action_id="a1", tool="send_email", arguments={"order": 1042})
 UNSURE = [

@@ -12,6 +12,7 @@ from examples.support import tools
 from examples.support.agent import emails
 from examples.support.tools import send_email
 from latch.core.events import (
+    MODEL,
     ActionPlanned,
     ActionSent,
     ActionSettled,
@@ -23,7 +24,7 @@ from latch.core.events import (
 )
 from latch.core.person import answer
 from latch.core.state import fold
-from latch.core.steps import MODEL, Answer, UseTool
+from latch.core.steps import Answer, UseTool
 from latch.models.model import Reply
 from latch.models.scripted import ScriptedModel
 from latch.store.runs import decide, history, start

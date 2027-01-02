@@ -15,6 +15,7 @@ from examples.support import tools
 from examples.support.tools import refund
 from latch.core.actions import DidNotHappen
 from latch.core.events import (
+    MODEL,
     ActionPlanned,
     ActionSent,
     ActionSettled,
@@ -27,7 +28,7 @@ from latch.core.events import (
 )
 from latch.core.money import Money, usd
 from latch.core.person import go_on
-from latch.core.steps import MODEL, Answer, UseTool
+from latch.core.steps import Answer, UseTool
 from latch.models.scripted import ScriptedModel
 from latch.store.runs import append, decide, history, start
 from latch.worker.loop import Agent

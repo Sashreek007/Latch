@@ -12,8 +12,15 @@ from latch.core.steps import Answer, UseTool
 
 
 @dataclass(frozen=True)
+class NoAnswer:
+    """The model said no, or it was cut off in the middle. The same question won't help."""
+
+    reason: str
+
+
+@dataclass(frozen=True)
 class Reply:
-    step: UseTool | Answer  # what the model wants to do next
+    step: UseTool | Answer | NoAnswer  # what the model wants to do next
     cost: Money | None = None  # None means as much as we expected
 
 
