@@ -482,6 +482,7 @@ async def test_a_worker_only_takes_runs_of_its_own_agents(database: AsyncConnect
     )
 
 
+@pytest.mark.tables_by_hand
 async def test_says_when_a_run_is_too_new(
     database: AsyncConnection, capfd: pytest.CaptureFixture[str]
 ) -> None:
@@ -506,6 +507,7 @@ def test_says_when_there_is_no_such_run() -> None:
     assert result.output == f"There is no run {run_id}\n"
 
 
+@pytest.mark.tables_by_hand
 @pytest.mark.parametrize(
     "old",
     [

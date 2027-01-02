@@ -15,7 +15,9 @@ from latch.core.money import Money, usd
 from latch.core.settle import Kind
 from latch.core.steps import Answer, UseTool
 from latch.models.scripted import ScriptedModel
+from latch.store.check import check
 from latch.store.runs import LEASE, history, start
+from latch.tools.tool import Tool
 from latch.worker.loop import Agent, take_a_turn
 
 AMOUNT = "8.00"
@@ -40,8 +42,11 @@ class Story:
     """What happened, told by everybody who was there."""
 
     case: Case
+    tool: Tool
     places: Sequence[str]  # that the worker with the trouble has passed
     events: Sequence[Event]  # Latch's own log
+    tickets: Sequence[int | None]  # with which each of them was saved
+    differences: Sequence[str]  # between the events and the other tables
     record: Sequence[Payment]  # what the service really did
     bill: Sequence[Money]  # what the model really costs
     errors: Sequence[Exception]  # that Latch couldn't save
@@ -49,7 +54,7 @@ class Story:
 
 async def prepare(connection: AsyncConnection) -> None:
     """Creates the lab's own table, next to those of Latch."""
-    await connection.execute("CREATE TABLE lab_payments (run_id uuid, amount bigint NOT NULL)")
+    await connection.execute("CREATE TABLE lab_payments (amount bigint NOT NULL)")
 
 
 class Play:
@@ -63,24 +68,41 @@ class Play:
         self.service = Service(self.time, self.trouble, case.fate, knows_keys=case.kind == "keyed")
         script = [UseTool(tool="pay", arguments={"amount": AMOUNT}), Answer(text="Done")]
         self.model = BilledModel(ScriptedModel(script, most=QUESTION))
-        tools = [tool_of_kind(case.kind, self.service)]
-        self.agent = Agent("lab", self.model, tools, BUDGETS)
+        self.tool = tool_of_kind(case.kind, self.service)
+        self.agent = Agent("lab", self.model, [self.tool], BUDGETS)
         self.errors: list[Exception] = []
 
     async def play(self) -> Story:
         random.seed(repr(self.case))  # so that the pauses are the same each time
+        await self.first.execute("DELETE FROM lab_payments")
         self.run_id = await start(self.first, self.agent.new_run("Pay"), self.time.now)
         with around_the_worker(self.trouble):
             await self.work(self.first)
         self.time.pass_by(PATIENCE)  # everything that was late has arrived by now
         return Story(
-            self.case,
-            self.trouble.places,
-            await history(self.first, self.run_id),
-            self.service.record(),
-            self.model.bill,
-            self.errors,
+            case=self.case,
+            tool=self.tool,
+            places=self.trouble.places,
+            events=await history(self.first, self.run_id),
+            tickets=await self.tickets(),
+            differences=await check(self.first, self.run_id),
+            record=await self.record(),
+            bill=self.model.bill,
+            errors=self.errors,
         )
+
+    async def tickets(self) -> list[int | None]:
+        cursor = await self.first.execute(
+            "SELECT ticket FROM events WHERE run_id = %s ORDER BY seq", [self.run_id]
+        )
+        return [ticket for (ticket,) in await cursor.fetchall()]
+
+    async def record(self) -> list[Payment]:
+        """A local tool has no service. What it did is in the lab's own table."""
+        if self.case.kind != "local":
+            return self.service.record()
+        cursor = await self.first.execute("SELECT amount FROM lab_payments")
+        return [Payment(None, amount, self.time.now) for (amount,) in await cursor.fetchall()]
 
     async def others_go_on(self) -> None:
         """The first worker is frozen. So its lease ends, and another one takes over."""

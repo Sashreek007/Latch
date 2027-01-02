@@ -60,6 +60,7 @@ async def test_a_run_never_starts_without_its_budgets(database: AsyncConnection)
         assert await cursor.fetchone() == (0,), table
 
 
+@pytest.mark.tables_by_hand
 @pytest.mark.parametrize("shared", [True, False])
 async def test_a_name_belongs_to_one_budget(database: AsyncConnection, shared: bool) -> None:
     run_id = await start(database, started(), NOON)
@@ -89,6 +90,7 @@ async def add_hold(
     )
 
 
+@pytest.mark.tables_by_hand
 async def test_a_hold_belongs_to_one_try_of_an_action(database: AsyncConnection) -> None:
     run_id = await start(database, started(refunds="20"), NOON)
     planned = ActionPlanned(action_id="a1", tool="refund", arguments={})
@@ -132,6 +134,7 @@ async def held(database: AsyncConnection) -> list[tuple[UUID | None, str, int]]:
     return await cursor.fetchall()
 
 
+@pytest.mark.tables_by_hand
 async def test_ten_runs_want_the_last_20_dollars(database: AsyncConnection) -> None:
     await shared(database, "refunds", "100", held="30", spent="50")
     runs = [await planned_run(database) for _ in range(10)]
@@ -154,6 +157,7 @@ async def test_ten_runs_want_the_last_20_dollars(database: AsyncConnection) -> N
     assert await cursor.fetchall() == [(runs[got_it.index(True)], usd("20"))]
 
 
+@pytest.mark.tables_by_hand
 async def test_every_cent_can_be_used_but_no_more(database: AsyncConnection) -> None:
     run_id = await planned_run(database, refunds="20")
     with pytest.raises(NotEnough, match=r"refunds has \$20.00 left, and this needs \$20.000001"):
@@ -203,6 +207,7 @@ async def test_without_the_money_nothing_is_sent(database: AsyncConnection) -> N
         assert await history(database, run_id) == before
 
 
+@pytest.mark.tables_by_hand
 async def test_takes_the_money_from_the_right_budgets(database: AsyncConnection) -> None:
     await shared(database, "refunds", "1000")
     await shared(database, "parcels", "1000")

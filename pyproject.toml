@@ -53,6 +53,8 @@ typeCheckingMode = "strict"
 asyncio_mode = "auto" # lets a test be an async function
 asyncio_default_fixture_loop_scope = "function" # every test starts fresh
 testpaths = ["tests"]
+markers = ["tables_by_hand: changes the tables in a way that Latch never would"]
+strict_markers = true
 pythonpath = ["."] # lets a test import from examples
 
 [tool.importlinter]

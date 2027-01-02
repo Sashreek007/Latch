@@ -77,6 +77,7 @@ async def holds(database: AsyncConnection, run_id: UUID) -> list[tuple[str, int,
     return await cursor.fetchall()
 
 
+@pytest.mark.tables_by_hand
 async def test_each_try_of_the_model_costs_money(database: AsyncConnection) -> None:
     other = await new_run(database, model="1", refunds="300")
     run_id = await new_run(database, model="1", refunds="300")
@@ -202,6 +203,7 @@ async def test_without_enough_money_the_model_is_told(database: AsyncConnection)
     assert events[-1] == RunFinished(answer="Done")
 
 
+@pytest.mark.tables_by_hand
 async def test_without_money_for_the_model_the_run_waits(database: AsyncConnection) -> None:
     other = await new_run(database, model="1", refunds="300")
     run_id = await new_run(database, model="0.12", refunds="300")

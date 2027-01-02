@@ -41,6 +41,7 @@ from latch.core.person import (
 )
 from latch.core.state import RunState, fold
 from latch.store import budgets
+from latch.store.check import check
 from latch.store.clock import PostgresClock
 from latch.store.database import connect, connect_again
 from latch.store.migrate import migrate, new_files
@@ -294,6 +295,23 @@ def show_a_run(run_id: UUID) -> None:
                 fail(str(error))
         for number, event in enumerate(events, 1):
             typer.echo(describe(number, event))
+
+    run(command())
+
+
+@app.command("check")
+def check_a_run(run_id: UUID) -> None:
+    """Work out from a run's events how its tables have to look, and compare."""
+
+    async def command() -> None:
+        async with await connect() as connection:
+            try:
+                problems = await check(connection, run_id)
+            except LookupError as error:
+                fail(str(error))
+        if problems:
+            fail("\n".join(problems))
+        typer.echo("The tables fit the events.")
 
     run(command())
 
