@@ -89,10 +89,10 @@ def start_a_run(agent: str, task: str) -> None:
     """Save a new run and print its id. `latch work` does the work."""
 
     async def command() -> None:
-        try:
-            started = find_agent(agent).new_run(task)
-        except LookupError as error:
-            fail(str(error))
+        agents = load_agents()
+        if agent not in agents:
+            fail(f"There is no agent {agent!r}, only: {', '.join(agents)}")
+        started = agents[agent].new_run(task)
         async with await connect() as connection:
             now = await PostgresClock(connection).now()
             typer.echo(await start(connection, started, now))
@@ -119,19 +119,20 @@ def start_a_worker() -> None:
         typer.echo("\nFinishing this step first. Press Ctrl-C again to stop at once.", err=True)
 
     lease = read_lease()
-    load_agents()  # stops here if they can't be loaded, because then no run would work
+    agents = load_agents()  # stops here if they can't be loaded
 
     async def command() -> None:
         async with await connect(lease) as connection:  # stops here if something is wrong already
             if await new_files(connection):
                 fail(MIGRATE)
         connection = await connect(lease)
-        typer.echo(f"Worker {os.getpid()}. It looks for runs until you press Ctrl-C.")
+        known = ", ".join(agents)
+        typer.echo(f"Worker {os.getpid()}. Until Ctrl-C, it works on the runs of: {known}")
         while True:
             try:
                 async with connection:
                     clock = PostgresClock(connection)
-                    return await work(connection, clock, lease, find_agent, saved, failed, stopping)
+                    return await work(connection, clock, lease, agents, saved, failed, stopping)
             except OperationalError as error:
                 reason = str(error).partition("\n")[0]
                 typer.echo(f"Lost Postgres, trying again every second. {reason}", err=True)
@@ -331,13 +332,6 @@ def read_lease() -> timedelta:
     if lease <= timedelta(0):
         fail(f"LATCH_LEASE has to be a number of seconds above 0, not {text!r}")
     return lease
-
-
-def find_agent(name: str) -> Agent:
-    agents = load_agents()
-    if name not in agents:
-        raise LookupError(f"There is no agent {name!r}, only: {', '.join(agents)}")
-    return agents[name]
 
 
 def load_agents() -> dict[str, Agent]:

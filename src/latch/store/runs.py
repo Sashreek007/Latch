@@ -1,6 +1,6 @@
 """Saves runs and what happened in them."""
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Collection, Sequence
 from datetime import datetime, timedelta
 from uuid import UUID, uuid4
 
@@ -69,9 +69,14 @@ async def history(connection: AsyncConnection, run_id: UUID) -> list[Event]:
 
 
 async def claim(
-    connection: AsyncConnection, now: datetime, lease: timedelta = LEASE
+    connection: AsyncConnection,
+    now: datetime,
+    lease: timedelta = LEASE,
+    agents: Collection[str] | None = None,
 ) -> tuple[UUID, str, int] | None:
     """Borrows the run that has waited longest. Returns its id, its agent and a ticket.
+
+    With a list of agents, it only takes a run of one of them.
 
     Two workers that ask at the same moment never get the same run. None means no run is ready.
     """
@@ -82,11 +87,12 @@ async def claim(
         "  WHERE status = 'ready'"  # there's something to do
         "  AND wake_at <= %(now)s"  # it isn't asleep
         "  AND (lease_ends_at IS NULL OR lease_ends_at <= %(now)s)"  # nobody has it
+        "  AND (%(agents)s::text[] IS NULL OR agent = ANY(%(agents)s))"
         "  ORDER BY wake_at LIMIT 1"
         "  FOR UPDATE SKIP LOCKED"  # don't wait for a run that someone is taking right now
         " )"
         " RETURNING id, agent, ticket",
-        {"now": now, "lease": lease},
+        {"now": now, "lease": lease, "agents": None if agents is None else list(agents)},
     )
     return await cursor.fetchone()
 

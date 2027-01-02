@@ -295,6 +295,23 @@ async def waiting_run(database: AsyncConnection) -> tuple[UUID, int]:
     return run_id, claimed[2]
 
 
+async def test_claims_only_runs_of_these_agents(database: AsyncConnection) -> None:
+    for number, agent in enumerate(("refunds", "support", "emails")):
+        started = RunStarted(agent=agent, task="Help")
+        await start(database, started, after(number))
+    assert await claim(database, after(9), agents=[]) is None
+    assert await claim(database, after(9), agents=["support, emails", "Support"]) is None
+
+    async def names(*agents: str) -> list[str]:
+        found: list[str] = []
+        while claimed := await claim(database, after(9), agents=agents):
+            found.append(claimed[1])
+        return found
+
+    assert await names("emails", "support", "nobody") == ["support", "emails"]  # the oldest first
+    assert await names("refunds") == ["refunds"]
+
+
 async def test_only_the_first_person_counts(database: AsyncConnection) -> None:
     other, _ = await waiting_run(database)
     run_id, _ = await waiting_run(database)

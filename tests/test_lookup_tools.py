@@ -139,9 +139,9 @@ async def test_nobody_is_held_while_a_run_waits(database: AsyncConnection) -> No
     statuses = {run_id: status for run_id, _, _, status in await overview(database, clock.time)}
     assert statuses == {slow: "asleep", other: "done"}
     clock.time = after(WAIT - 0.001)
-    assert not await take_a_turn(database, clock, LEASE, lambda name: agent, ignore, stop)
+    assert not await take_a_turn(database, clock, LEASE, {agent.name: agent}, ignore, stop)
     clock.time = after(WAIT)
-    assert await take_a_turn(database, clock, LEASE, lambda name: agent, ignore, stop)
+    assert await take_a_turn(database, clock, LEASE, {agent.name: agent}, ignore, stop)
     assert (await history(database, slow))[-1] == settled()
 
 

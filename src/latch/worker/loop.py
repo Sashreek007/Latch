@@ -93,18 +93,20 @@ async def work(
     connection: AsyncConnection,
     clock: Clock,
     lease: timedelta,
-    find_agent: Callable[[str], Agent],
+    agents: Mapping[str, Agent],
     saved: Callable[[UUID, int, Event], None],
     failed: Callable[[UUID, Exception], None],
     stopping: Callable[[], None],
 ) -> None:
-    """Calls `saved` for each event, and `failed` if a run has an error that can't be saved.
+    """Only takes runs of these agents. Others may have a worker of their own.
+
+    Calls `saved` for each event, and `failed` if a run has an error that can't be saved.
 
     Only ends with an OperationalError, when Postgres is gone, or after Ctrl-C. If it has to finish
     a turn before that, it calls `stopping`.
     """
     while True:
-        turn = asyncio.create_task(take_a_turn(connection, clock, lease, find_agent, saved, failed))
+        turn = asyncio.create_task(take_a_turn(connection, clock, lease, agents, saved, failed))
         try:
             found_a_run = await asyncio.shield(turn)
         except asyncio.CancelledError:  # somebody pressed Ctrl-C
@@ -121,12 +123,12 @@ async def take_a_turn(
     connection: AsyncConnection,
     clock: Clock,
     lease: timedelta,
-    find_agent: Callable[[str], Agent],
+    agents: Mapping[str, Agent],
     saved: Callable[[UUID, int, Event], None],
     failed: Callable[[UUID, Exception], None],
 ) -> bool:
     """Claims a run, does one step and puts it back. False means there was nothing to claim."""
-    claimed = await claim(connection, await clock.now(), lease)
+    claimed = await claim(connection, await clock.now(), lease, agents.keys())
     if claimed is None:
         return False
 
@@ -135,7 +137,7 @@ async def take_a_turn(
     try:
         async with asyncio.TaskGroup() as tasks:
             heartbeat = tasks.create_task(keep_lease(connection, clock, lease, run_id, ticket))
-            wake_at = await step(turn, find_agent(agent_name))
+            wake_at = await step(turn, agents[agent_name])
             heartbeat.cancel()
     except ExceptionGroup as group:
         # A TaskGroup wraps every error, so take it out again.
