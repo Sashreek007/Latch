@@ -9,6 +9,7 @@ from uuid import UUID
 
 import pytest
 from psycopg import AsyncConnection, OperationalError
+from psycopg.errors import DivisionByZero
 from psycopg.pq import TransactionStatus
 
 from examples.support.tools import look_up_order
@@ -852,6 +853,42 @@ async def test_ctrl_c_twice_stops_at_once(database: AsyncConnection) -> None:
 
     assert await history(database, run_id) == WHOLE_RUN[:6]  # the next worker makes it unsure
     assert await claim(database, NOON) is not None
+
+
+@pytest.mark.parametrize("end", ["an error", "Ctrl-C twice"])
+async def test_a_broken_transaction_doesnt_stop_the_worker(
+    database: AsyncConnection, end: str
+) -> None:
+    """A save that's stopped at a bad moment leaves one behind. The nightly lab found that."""
+    broken = asyncio.Event()
+
+    @tool(kind="read")
+    async def look() -> str:
+        await database.execute("BEGIN")
+        try:
+            await database.execute("SELECT 1 / 0")
+        except DivisionByZero:
+            broken.set()
+            if end == "an error":
+                raise
+        return await asyncio.sleep(60, "Nothing")
+
+    agent = Agent("a", ScriptedModel([UseTool(tool="look", arguments={})]), [look])
+    clock = PretendClock()
+    run_id = await start(database, agent.new_run("Look"), NOON)
+    await take_a_turn(database, clock, LEASE, {"a": agent}, ignore, stop)
+    turn = asyncio.create_task(take_a_turn(database, clock, LEASE, {"a": agent}, ignore, stop))
+    await broken.wait()
+    if end == "an error":
+        assert await turn
+        assert isinstance((await history(database, run_id))[-1], ActionUnsure)
+    else:
+        turn.cancel()
+        with suppress(asyncio.CancelledError):
+            await turn
+    assert database.info.transaction_status == TransactionStatus.IDLE
+    clock.advance(LEASE.total_seconds() - 1)  # so it was put back, and not only forgotten
+    assert await claim(database, clock.time, LEASE, ["a"]) is not None
 
 
 @pytest.mark.parametrize("twice", [True, False])
