@@ -309,7 +309,7 @@ async def test_a_person_can_approve_or_refuse(database: AsyncConnection) -> None
     ]
     for word in ("approve", "refuse"):
         wrong = await asyncio.to_thread(latch, word, str(yes), "a2")
-        problem = "This run doesn't wait with a2. Look again: latch waiting\n"
+        problem = "This run doesn't wait with a2 any more. Look at it again.\n"
         assert (wrong.exit_code, wrong.stderr) == (1, problem)
 
     saved = (await asyncio.to_thread(latch, "approve", str(yes), "a1")).output
@@ -565,7 +565,7 @@ def test_says_when_there_is_no_such_run() -> None:
 @pytest.mark.parametrize(
     "old",
     [
-        "DROP TABLE holds, budgets, events, actions, runs",
+        "DROP TABLE holds, budgets, events, actions, runs CASCADE",
         "DROP TABLE migrations",
         "ALTER TABLE runs DROP wake_at",
         "DELETE FROM migrations WHERE name = '005_budgets.sql'",

@@ -13,6 +13,7 @@ from latch.core.events import (
     ActionSettled,
     ActionUnsure,
     Event,
+    Hold,
     PersonDecided,
     RunFinished,
     RunStarted,
@@ -69,7 +70,8 @@ def needs_yes(amount: str, note: str = "Sorry", changed: bool = False) -> RunWai
     if changed:
         reason = f"It's not what was approved any more. {reason}"
     exactly = fingerprint("refund", {"amount": usd(amount), "note": note})
-    return RunWaiting(reason=reason, approve=exactly)
+    spends = Hold(budget="refunds", amount=usd(amount))
+    return RunWaiting(reason=reason, approve=exactly, spends=spends)
 
 
 async def test_waits_above_the_limit(database: AsyncConnection) -> None:

@@ -4,6 +4,7 @@ An event says what already happened, so it never changes. A run's list of events
 """
 
 import re
+from dataclasses import dataclass
 from datetime import datetime
 from typing import Annotated, Literal
 
@@ -127,6 +128,7 @@ class RunWaiting(BaseModel, frozen=True, extra="forbid"):
     reason: Text
     empty: EmptyBudget | None = None  # if it waits for money
     approve: str | None = None  # if it waits for a yes, the fingerprint of the action
+    spends: Hold | None = None  # and the money that a yes would set aside
 
 
 class PersonDecided(BaseModel, frozen=True, extra="forbid"):
@@ -173,6 +175,18 @@ Event = (
     | RunStopped
     | RunCancelled
 )
+
+
+@dataclass(frozen=True)
+class SavedEvent:
+    """An event, and what was saved with it."""
+
+    number: int  # the run's first event has number 1
+    at: datetime
+    worker: str | None  # who saved it, or None if it was a person
+    ticket: int | None
+    event: Event
+
 
 # Looks at `type` first, to know which kind of event to make.
 _reader: TypeAdapter[Event] = TypeAdapter(Annotated[Event, Field(discriminator="type")])

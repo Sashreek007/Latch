@@ -5,6 +5,7 @@ from uuid import uuid4
 
 import pytest
 from psycopg import AsyncConnection
+from psycopg.rows import TupleRow
 from psycopg.sql import SQL, Identifier
 
 from latch.store.check import check
@@ -39,3 +40,18 @@ async def database(
     cursor = await connection.execute("SELECT id FROM runs")
     for (run_id,) in await cursor.fetchall():
         assert await check(connection, run_id) == []
+    assert await spending_differs(connection) == []
+
+
+async def spending_differs(connection: AsyncConnection) -> list[TupleRow]:
+    """The view counts the money from the events, and the table step by step. Both have to agree."""
+    cursor = await connection.execute(
+        "SELECT run_id, name, spent, held, counted, still_held FROM budgets"
+        " CROSS JOIN LATERAL ("
+        "  SELECT coalesce(sum(cost), 0) AS counted,"
+        "  coalesce(sum(amount) FILTER (WHERE cost IS NULL), 0) AS still_held"
+        "  FROM spending WHERE spending.run_id = budgets.run_id AND budget = name"
+        " ) AS view"
+        " WHERE run_id IS NOT NULL AND (spent <> counted OR held <> still_held)"
+    )
+    return await cursor.fetchall()

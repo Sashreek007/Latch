@@ -3,8 +3,10 @@
 import asyncio
 import importlib
 import os
+import socket
 import sys
 from collections.abc import Callable, Coroutine, Sequence
+from contextlib import suppress
 from datetime import timedelta
 from enum import StrEnum
 from importlib import metadata
@@ -150,6 +152,37 @@ def start_a_worker() -> None:
     except KeyboardInterrupt:
         typer.echo("\nStopped. Type `latch work` to carry on.")
         raise typer.Exit(130) from None
+
+
+@app.command("web")
+def start_the_page(
+    port: Annotated[int, typer.Option(help="The number at the end of the address.")] = 8400,
+) -> None:
+    """Show the runs in a browser on this computer, until Ctrl-C."""
+    import uvicorn  # these two are slow to load, and no other command has to wait for them
+
+    from latch.api.app import create_app
+
+    agents = load_agents()
+
+    async def command() -> None:
+        async with await connect() as connection:  # stops here if something is wrong already
+            if await new_files(connection):
+                fail(MIGRATE)
+
+    run(command())
+    with socket.socket() as place:
+        place.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            place.bind(("127.0.0.1", port))  # only for programs on this computer
+        except OSError as error:
+            why = error.strerror or error
+            fail(f"Can't use port {port}: {why}. Try another one: latch web --port {port + 1}")
+        place.listen()  # from now on, nobody is turned away, only asked to wait
+        typer.echo(f"Listening on http://127.0.0.1:{port} until Ctrl-C")
+        server = uvicorn.Server(uvicorn.Config(create_app(agents), log_level="warning"))
+        with suppress(KeyboardInterrupt):
+            server.run([place])
 
 
 @app.command("runs")
