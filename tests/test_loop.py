@@ -30,7 +30,7 @@ from latch.core.person import go_on
 from latch.core.settle import Kind
 from latch.core.state import Status
 from latch.core.steps import MODEL, Answer, UseTool
-from latch.models.reply import Reply
+from latch.models.model import Reply
 from latch.models.scripted import ScriptedModel
 from latch.store import runs
 from latch.store.runs import LEASE, claim, history, overview, start

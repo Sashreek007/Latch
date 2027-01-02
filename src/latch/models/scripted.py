@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from latch.core.events import ActionPlanned, ActionSettled, Event
 from latch.core.money import NOTHING, Money
 from latch.core.steps import MODEL, Answer, UseTool
-from latch.models.reply import Reply
+from latch.models.model import Reply
 
 
 @dataclass(frozen=True)

@@ -29,7 +29,7 @@ from latch.core.retry import pause
 from latch.core.settle import AskPerson, LookUp, SendAgain, WaitUntil, settle
 from latch.core.state import RunState, apply, fold
 from latch.core.steps import MODEL, Do, Doubt, Finish, Plan, Stop, Wait, next_step
-from latch.models.scripted import ScriptedModel
+from latch.models.model import Model
 from latch.store.budgets import NotEnough
 from latch.store.clock import Clock
 from latch.store.runs import LostLease, append, claim, history, lock, put_back, renew
@@ -43,7 +43,7 @@ SEND_WITHIN = timedelta(seconds=5)  # after it was saved as sent. Later could be
 @dataclass(frozen=True)
 class Agent:
     name: str
-    model: ScriptedModel
+    model: Model
     tools: Sequence[Tool]
     budgets: Mapping[str, Money] = field(default_factory=dict[str, Money])  # for each run
 
@@ -267,7 +267,7 @@ async def do(
 
 
 async def ask(
-    turn: Turn, model: ScriptedModel, events: Sequence[Event], state: RunState, action_id: str
+    turn: Turn, model: Model, events: Sequence[Event], state: RunState, action_id: str
 ) -> None:
     """Asking twice does no harm, but each try can be billed. So each one holds its own money."""
     most = await model.most_it_can_cost(events)

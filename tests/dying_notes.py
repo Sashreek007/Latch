@@ -8,6 +8,7 @@ from psycopg import AsyncConnection
 
 from examples.support import agent
 from examples.support.tools import add_note
+from tests.helpers import with_wait
 
 
 async def dies(connection: AsyncConnection, order: int, text: str) -> str:
@@ -16,5 +17,5 @@ async def dies(connection: AsyncConnection, order: int, text: str) -> str:
     return "Nobody gets to read this"
 
 
-quick = replace(agent.notes, model=replace(agent.notes.model, wait=0))
+quick = with_wait(agent.notes, 0)
 notes = replace(quick, tools=[replace(add_note, function=dies)])

@@ -7,6 +7,7 @@ from psycopg import AsyncConnection
 
 from examples.support import agent
 from examples.support.tools import add_note
+from tests.helpers import with_wait
 
 
 async def sleeps(connection: AsyncConnection, order: int, text: str) -> str:
@@ -21,6 +22,6 @@ async def keeps_postgres_busy(connection: AsyncConnection, order: int, text: str
     return result
 
 
-quick = replace(agent.notes, model=replace(agent.notes.model, wait=0))
+quick = with_wait(agent.notes, 0)
 notes = replace(quick, tools=[replace(add_note, function=sleeps)])
 busy = replace(quick, name="busy", tools=[replace(add_note, function=keeps_postgres_busy)])

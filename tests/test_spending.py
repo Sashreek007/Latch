@@ -22,7 +22,7 @@ from latch.core.events import (
 from latch.core.money import Money, usd
 from latch.core.person import go_on
 from latch.core.steps import MODEL, Answer, UseTool
-from latch.models.reply import Reply
+from latch.models.model import Reply
 from latch.models.scripted import ScriptedModel
 from latch.store.budgets import share
 from latch.store.runs import decide, history, start

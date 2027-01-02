@@ -29,7 +29,7 @@ from latch.models.scripted import ScriptedModel
 from latch.store.runs import LEASE, append, history, overview, start
 from latch.tools.tool import tool
 from latch.worker.loop import Agent, take_a_turn
-from tests.helpers import NOON, PretendClock, after, ignore, running, stop, work_for
+from tests.helpers import NOON, PretendClock, after, ignore, running, stop, with_wait, work_for
 
 WINDOW = 60  # seconds
 WAIT = 5 + WINDOW  # it's sent at most 5 seconds after it was saved as sent
@@ -223,7 +223,7 @@ async def test_the_mug_shop_ships_one_mug_after_a_lost_reply(
 ) -> None:
     warehouse.post("/lose-next-reply")
     runs: list[UUID] = [await start(database, STARTED, NOON) for _ in range(2)]
-    agent = replace(replacements, model=replace(replacements.model, wait=0))
+    agent = with_wait(replacements, 0)
     await work_for(120, database, PretendClock(), agent)
 
     parcels = warehouse.get("/").json()

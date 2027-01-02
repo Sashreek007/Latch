@@ -1,11 +1,17 @@
 import asyncio
+from collections.abc import Sequence
 
 import pytest
+from psycopg import AsyncConnection
 
-from latch.core.events import ActionPlanned, ActionSettled, Event, RunStarted
+from latch.core.events import ActionPlanned, ActionSettled, Event, RunFinished, RunStarted
+from latch.core.money import NOTHING, Money
 from latch.core.steps import MODEL, Answer, UseTool
-from latch.models.reply import Reply
+from latch.models.model import Reply
 from latch.models.scripted import ScriptedModel
+from latch.store.runs import history, start
+from latch.worker.loop import Agent
+from tests.helpers import NOON, PretendClock, finish
 
 LOOK_UP = UseTool(tool="look_up_order", arguments={"order": 1042})
 ANSWER = Answer(text="A new mug is on its way.")
@@ -21,6 +27,21 @@ EVENTS: list[Event] = [
     ActionSettled(action_id="a2", outcome="happened", result="One blue mug, delivered"),
     ActionPlanned(action_id="a3", tool=MODEL, arguments={}),
 ]
+
+
+async def test_any_class_with_the_two_methods_is_a_model(database: AsyncConnection) -> None:
+    class Parrot:
+        async def most_it_can_cost(self, events: Sequence[Event]) -> Money:
+            return NOTHING
+
+        async def ask(self, events: Sequence[Event]) -> Reply:
+            assert isinstance(events[0], RunStarted)
+            return Reply(Answer(text=events[0].task))
+
+    run_ids = [await start(database, STARTED, NOON) for _ in range(2)]
+    await finish(database, PretendClock(), Agent("support", Parrot(), []))
+    for run_id in run_ids:
+        assert (await history(database, run_id))[-1] == RunFinished(answer=STARTED.task)
 
 
 async def test_follows_the_script() -> None:

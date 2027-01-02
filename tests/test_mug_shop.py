@@ -19,7 +19,7 @@ from latch.core.events import ActionSettled, PersonDecided, RunFinished, RunStar
 from latch.core.person import answer
 from latch.store.runs import decide, history, start
 from latch.tools.tool import Tool
-from tests.helpers import NOON, PretendClock, running, work_for
+from tests.helpers import NOON, PretendClock, running, with_wait, work_for
 
 
 @pytest.fixture
@@ -57,8 +57,7 @@ async def test_everything_happens_once(
     await database.execute((Path(tools.__file__).parent / "tables.sql").read_bytes())
     look_up_order, add_note, *others = everything.tools
     agent = replace(
-        everything,
-        model=replace(everything.model, wait=0),
+        with_wait(everything, 0),
         tools=[dies_once(look_up_order), dies_once(add_note), *others],
     )
     clock = PretendClock()
