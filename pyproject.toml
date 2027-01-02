@@ -9,6 +9,7 @@ requires-python = ">=3.13"
 dependencies = [
     "anthropic>=2.25.0",
     "fastapi>=0.170.10",
+    "httpx2>=2.18.4",
     "psycopg[binary]>=3.3.11",
     "pydantic>=2.14.4",
     "typer>=0.35.0",
@@ -34,7 +35,6 @@ compare = [ # only for the comparison with other engines. Latch doesn't need the
 ]
 dev = [
     "httpx>=0.29.0",
-    "httpx2>=2.18.4",
     "import-linter>=2.18",
     "pyright>=1.1.414",
     "pytest>=9.2.0",

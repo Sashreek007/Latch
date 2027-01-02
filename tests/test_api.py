@@ -11,6 +11,7 @@ from psycopg import AsyncConnection
 
 from examples.support.agent import support
 from latch.api.app import create_app
+from latch.api.login import Login
 from latch.core.events import (
     ActionPlanned,
     ActionSent,
@@ -44,8 +45,10 @@ async def browser(
 ) -> AsyncGenerator[httpx.AsyncClient]:
     """It talks to the API without a network, and the API uses the test's database."""
     monkeypatch.setenv("LATCH_DATABASE_URL", f"{LOCAL.rpartition('/')[0]}/{database.info.dbname}")
-    transport = httpx.ASGITransport(create_app(AGENTS))
-    async with httpx.AsyncClient(transport=transport, base_url="http://latch/api") as client:
+    login = Login("http://127.0.0.1:8400")
+    transport = httpx.ASGITransport(create_app(AGENTS, login))
+    async with httpx.AsyncClient(transport=transport, base_url=f"{login.address}/api") as client:
+        await client.get(login.link or "")
         yield client
 
 

@@ -10,6 +10,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 import httpx
+import pytest
 from psycopg import AsyncConnection
 from psycopg.conninfo import make_conninfo
 
@@ -25,10 +26,12 @@ def free_port() -> int:
 
 
 @contextmanager
-def web(connection: AsyncConnection, port: int) -> Generator[subprocess.Popen[str]]:
-    settings = {"LATCH_DATABASE_URL": make_conninfo(LOCAL, dbname=connection.info.dbname)}
+def web(
+    connection: AsyncConnection, port: int, *options: str, **more: str
+) -> Generator[subprocess.Popen[str]]:
+    settings = {"LATCH_DATABASE_URL": make_conninfo(LOCAL, dbname=connection.info.dbname), **more}
     with subprocess.Popen(
-        [LATCH, "web", "--port", str(port)],
+        [LATCH, "web", "--port", str(port), *options],
         env=os.environ | settings,
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
@@ -48,14 +51,62 @@ def read(process: subprocess.Popen[str]) -> str:
 async def test_answers_until_ctrl_c(database: AsyncConnection) -> None:
     port = free_port()
     with web(database, port) as process:
-        assert read(process) == f"Listening on http://127.0.0.1:{port} until Ctrl-C\n"
-        with httpx.Client(trust_env=False) as client:
-            answer = client.get(f"http://127.0.0.1:{port}/api/runs")
+        said = read(process)
+        link = said.removeprefix("Until Ctrl-C, the page is here: ").strip()
+        assert link.startswith(f"http://127.0.0.1:{port}/api/login?secret=")
+        with httpx.Client(base_url=f"http://127.0.0.1:{port}/api", trust_env=False) as client:
+            assert client.get("/runs").status_code == 401
+            client.get(link)
+            answer = client.get("/runs")
         assert (answer.status_code, answer.json()["total"]) == (200, 0)
 
         process.send_signal(signal.SIGINT)
         rest, _ = process.communicate(timeout=10)
-    assert (process.returncode, rest) == (0, "")
+    assert (process.returncode, rest) == (0, "")  # and the secret isn't in there a second time
+
+
+async def test_only_this_computer_can_reach_it(database: AsyncConnection) -> None:
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as unused:
+        try:
+            unused.connect(("192.0.2.1", 9))  # sends nothing, but tells us our other address
+        except OSError:
+            pytest.skip("This computer has no network")
+        outside = unused.getsockname()[0]
+    port = free_port()
+    with web(database, port) as process:
+        read(process)
+        socket.create_connection(("127.0.0.1", port), timeout=2).close()
+        with pytest.raises(OSError):
+            socket.create_connection((outside, port), timeout=2)
+
+
+GITHUB = {"LATCH_GITHUB_ID": "app", "LATCH_GITHUB_SECRET": "hush", "LATCH_GITHUB_USER": "42"}
+SAFE = {"LATCH_ADDRESS": "https://latch.example.com"}
+
+
+@pytest.mark.parametrize(
+    ("options", "settings", "problem"),
+    [
+        (["--host", "0.0.0.0"], {}, "it needs the sign-in with GitHub"),
+        ([], SAFE, "it needs the sign-in with GitHub"),  # something else passes it on to others
+        (["--host", "0.0.0.0"], GITHUB, "set LATCH_ADDRESS to its address with https://"),
+        ([], {"LATCH_GITHUB_ID": "app"}, "LATCH_GITHUB_SECRET and LATCH_GITHUB_USER is missing"),
+        ([], GITHUB | {"LATCH_GITHUB_USER": "me"}, "has to be your account's number"),
+    ],
+)
+async def test_isnt_open_to_others_by_accident(
+    database: AsyncConnection, options: list[str], settings: dict[str, str], problem: str
+) -> None:
+    with web(database, free_port(), *options, **settings) as process:
+        said, _ = process.communicate(timeout=10)
+    assert process.returncode == 1
+    assert problem in said
+    assert "hush" not in said
+
+
+async def test_others_get_no_link(database: AsyncConnection) -> None:
+    with web(database, free_port(), "--host", "0.0.0.0", **GITHUB, **SAFE) as process:
+        assert read(process) == "Until Ctrl-C, the page is here: https://latch.example.com\n"
 
 
 async def test_somebody_else_has_the_port(database: AsyncConnection) -> None:

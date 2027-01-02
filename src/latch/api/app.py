@@ -14,13 +14,19 @@ from fastapi import APIRouter, Depends, FastAPI, Header, HTTPException, Query, R
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from psycopg import AsyncConnection, OperationalError
+from starlette.datastructures import MutableHeaders
+from starlette.middleware.trustedhost import TrustedHostMiddleware
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from latch.api.login import Login, Person, Session, from_this_page, signed_in
+from latch.api.login import router as login_router
 from latch.api.shapes import (
     Approve,
     Decision,
     Filter,
     FoundOut,
     GoOn,
+    Me,
     NewRun,
     Problem,
     Question,
@@ -46,25 +52,58 @@ from latch.worker.loop import Agent
 PAGE = 25  # runs on one page
 LAST = 50  # answers
 
+# What a browser has to know about every answer: only use what's from here, don't let another
+# website show this page inside of its own, and keep nothing that the API says.
+HEADERS = {
+    "Content-Security-Policy": "default-src 'self'; base-uri 'none'; frame-ancestors 'none'",
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "no-referrer",
+}
+
 api = APIRouter(
     prefix="/api",
-    responses={status: {"model": Problem} for status in (404, 409, 422, 503)},
+    dependencies=[Depends(from_this_page), Depends(signed_in)],
+    responses={status: {"model": Problem} for status in (401, 403, 404, 409, 422, 503)},
 )
 
 
-def create_app(agents: Mapping[str, Agent]) -> FastAPI:
-    """The API. These agents can get new runs."""
+def create_app(agents: Mapping[str, Agent], login: Login) -> FastAPI:
+    """The API. These agents can get new runs, and nobody gets in without the login."""
     # No page with the documentation. It would load a program from somewhere else, and that could
     # then approve refunds.
     app = FastAPI(title="Latch", openapi_url=None)
     app.state.agents = agents
+    app.state.login = login
+    app.include_router(login_router)
     app.include_router(api)
+    app.add_middleware(SaysMore)
+    # A website could give its own name the address of your computer. Then it's not "another" one.
+    hosts = {"127.0.0.1", "localhost"} if login.secret else {login.host or ""}
+    app.add_middleware(TrustedHostMiddleware, allowed_hosts=[*hosts])
     app.add_exception_handler(NoRun, partial(problem, 404))
     for conflict in (NoQuestion, Busy, KeyUsed):
         app.add_exception_handler(conflict, partial(problem, 409))
     app.add_exception_handler(RequestValidationError, wrong_request)
     app.add_exception_handler(OperationalError, no_database)
     return app
+
+
+class SaysMore:
+    """Adds the HEADERS to each answer."""
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        async def send_more(message: Message) -> None:
+            if message["type"] == "http.response.start":
+                headers = MutableHeaders(scope=message)
+                headers.update(HEADERS)
+                if scope["path"].startswith("/api"):
+                    headers.setdefault("Cache-Control", "no-store")
+            await send(message)
+
+        await self.app(scope, receive, send_more)
 
 
 async def problem(status: int, request: Request, error: Exception) -> JSONResponse:
@@ -93,6 +132,11 @@ def known_agents(request: Request) -> Mapping[str, Agent]:
 
 Connection = Annotated[AsyncConnection, Depends(connected)]
 Agents = Annotated[Mapping[str, Agent], Depends(known_agents)]
+
+
+@api.get("/me")
+async def who_am_i(person: Person) -> Me:
+    return Me(name=person.name, until=person.ends_at)
 
 
 @api.get("/runs")
@@ -165,7 +209,9 @@ async def show(connection: Connection, run_id: UUID) -> Run:
 
 
 @api.post("/runs/{run_id}/decision")
-async def help_a_run(connection: Connection, run_id: UUID, decision: Decision) -> Run:
+async def help_a_run(
+    connection: Connection, person: Person, run_id: UUID, decision: Decision
+) -> Run:
     """The answer to what the run is waiting for. Then it goes on."""
 
     def choose(state: RunState) -> Sequence[Event]:
@@ -180,16 +226,16 @@ async def help_a_run(connection: Connection, run_id: UUID, decision: Decision) -
                 return go_on(state, decision.add)
 
     try:
-        return await save(connection, run_id, choose)
+        return await save(connection, run_id, choose, person)
     except NoQuestion as error:
         events = (await reading.saved_events(connection, [run_id]))[run_id]
         raise NoQuestion(f"{who_was_faster(events)}{error}") from None
 
 
 @api.post("/runs/{run_id}/cancel")
-async def cancel_a_run(connection: Connection, run_id: UUID) -> Run:
+async def cancel_a_run(connection: Connection, person: Person, run_id: UUID) -> Run:
     """Ends the run. If something was sent, only as soon as it's clear how that ended."""
-    return await save(connection, run_id, cancel)
+    return await save(connection, run_id, cancel, person)
 
 
 @api.get("/questions")
@@ -264,11 +310,14 @@ def asks(
 
 
 async def save(
-    connection: AsyncConnection, run_id: UUID, choose: Callable[[RunState], Sequence[Event]]
+    connection: AsyncConnection,
+    run_id: UUID,
+    choose: Callable[[RunState], Sequence[Event]],
+    person: Session,
 ) -> Run:
     """Saves what a person has decided, and sends back how the run looks now."""
     now = await PostgresClock(connection).now()
-    await decide(connection, run_id, now, choose, by="this computer")
+    await decide(connection, run_id, now, choose, by=person.name)
     return await look_at(connection, run_id)
 
 

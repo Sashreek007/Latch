@@ -10,7 +10,7 @@ from contextlib import suppress
 from datetime import timedelta
 from enum import StrEnum
 from importlib import metadata
-from typing import Annotated, Any, NoReturn
+from typing import TYPE_CHECKING, Annotated, Any, NoReturn
 from uuid import UUID
 
 import typer
@@ -51,6 +51,9 @@ from latch.store.database import connect, connect_again
 from latch.store.migrate import migrate, new_files
 from latch.store.runs import LEASE, Busy, decide, history, overview, start
 from latch.worker.loop import Agent, work
+
+if TYPE_CHECKING:
+    from latch.api.login import Login
 
 STUCK = ("waiting", "stopped")  # these runs need a person
 MIGRATE = "Latch's tables are missing or too old. Type `latch migrate` first."
@@ -157,13 +160,17 @@ def start_a_worker() -> None:
 @app.command("web")
 def start_the_page(
     port: Annotated[int, typer.Option(help="The number at the end of the address.")] = 8400,
+    host: Annotated[
+        str, typer.Option(help="Who can reach it. 0.0.0.0 means everybody, and needs GitHub.")
+    ] = "127.0.0.1",
 ) -> None:
-    """Show the runs in a browser on this computer, until Ctrl-C."""
+    """Show the runs in a browser, until Ctrl-C. It prints a link that signs you in."""
     import uvicorn  # these two are slow to load, and no other command has to wait for them
 
     from latch.api.app import create_app
 
     agents = load_agents()
+    login = read_login(host, port)
 
     async def command() -> None:
         async with await connect() as connection:  # stops here if something is wrong already
@@ -174,15 +181,40 @@ def start_the_page(
     with socket.socket() as place:
         place.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         try:
-            place.bind(("127.0.0.1", port))  # only for programs on this computer
+            place.bind((host, port))
         except OSError as error:
             why = error.strerror or error
             fail(f"Can't use port {port}: {why}. Try another one: latch web --port {port + 1}")
         place.listen()  # from now on, nobody is turned away, only asked to wait
-        typer.echo(f"Listening on http://127.0.0.1:{port} until Ctrl-C")
-        server = uvicorn.Server(uvicorn.Config(create_app(agents), log_level="warning"))
+        typer.echo(f"Until Ctrl-C, the page is here: {login.link or login.address}")
+        # It doesn't write down who asks for what, because the secret from the link would be in it.
+        config = uvicorn.Config(create_app(agents, login), log_level="warning", access_log=False)
         with suppress(KeyboardInterrupt):
-            server.run([place])
+            uvicorn.Server(config).run([place])
+
+
+def read_login(host: str, port: int) -> "Login":
+    """Who gets in. If others can reach the page, there has to be GitHub, and HTTPS."""
+    from latch.api.login import GitHub, Login, is_this_computer
+
+    address = (os.environ.get("LATCH_ADDRESS") or f"http://127.0.0.1:{port}").rstrip("/")
+    names = ("LATCH_GITHUB_ID", "LATCH_GITHUB_SECRET", "LATCH_GITHUB_USER")
+    app_id, app_secret, user = (os.environ.get(name, "") for name in names)
+    github = None
+    if app_id or app_secret or user:
+        if missing := [name for name in names if not os.environ.get(name)]:
+            fail(f"For the sign-in with GitHub, {' and '.join(missing)} is missing")
+        if not user.isdecimal():
+            fail("LATCH_GITHUB_USER has to be your account's number: gh api user --jq .id")
+        github = GitHub(app_id, app_secret, int(user))
+    login = Login(address, github)
+    if is_this_computer(host) and login.secret:
+        return login
+    if github is None:
+        fail("If others can reach the page, it needs the sign-in with GitHub. See the README.")
+    if not login.safe:
+        fail("If others can reach the page, set LATCH_ADDRESS to its address with https://")
+    return login
 
 
 @app.command("runs")
