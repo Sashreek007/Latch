@@ -42,7 +42,7 @@ async def good(workers: tuple[AsyncConnection, ...]) -> Story:
 async def test_latch_keeps_all_of_them(
     workers: tuple[AsyncConnection, ...], kind: Kind, fate: Fate
 ) -> None:
-    for case in (Case(kind, fate), Case(kind, fate, crashes=(15,)), Case(kind, fate, freeze=16)):
+    for case in (Case(kind, fate), Case(kind, fate, crashes=(13,)), Case(kind, fate, freeze=14)):
         assert broken(await Play(case, *workers).play()) == {}, case
 
 
@@ -139,7 +139,7 @@ def test_tells_what_latch_check_has_found(good: Story) -> None:
 
 @pytest.mark.tables_by_hand
 async def test_the_lab_asks_latch_check(workers: tuple[AsyncConnection, ...]) -> None:
-    play = Play(Case("keyed", freeze=29), *workers)  # at the very end
+    play = Play(Case("keyed", freeze=26), *workers)  # at the very end
 
     async def lose_an_action() -> None:
         await workers[1].execute("UPDATE actions SET status = 'sent' WHERE action_id = 'a3'")

@@ -34,7 +34,7 @@ _reader: TypeAdapter[UseTool | Answer] = TypeAdapter(
 
 @dataclass(frozen=True)
 class Plan:
-    """Save that this is the next action. Don't do it yet."""
+    """Save that this is the next action, before anybody does it."""
 
     tool: str
     arguments: Arguments

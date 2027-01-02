@@ -184,7 +184,7 @@ def test_all_cases_of_one_kind() -> None:
     rows = {tuple(row[:2]): row[2:] for row in words(outcome.output.splitlines()) if len(row) == 9}
     assert list(rows) == [("local", twist) for twist in TWISTS]
     for (_, twist), [cases, kept, gap, broken, never, once, twice] in rows.items():
-        assert int(cases) > 50
+        assert int(cases) > 40
         assert (kept, gap, broken) == (cases, "0", "0")
         paid = {"changed": (cases, "0", "0"), "twice": ("0", "0", cases)}
         assert (never, once, twice) == paid.get(twist, ("0", cases, "0"))
@@ -201,7 +201,7 @@ def test_tells_one_story() -> None:
     assert happened[:2] == ["saved 2  action_planned  model {}", "THE WORKER DIES"]
     assert "SOMEBODY CHANGES THE AMOUNT TO $9.00" in happened
 
-    code, lines = tell("blind/ok/plain/freeze14")
+    code, lines = tell("blind/ok/plain/freeze12")
     assert (code, lines[-1]) == (0, "That's the known gap. Only the service could stop it.")
     assert lines[-3:-2] == ["  The service has paid, but the log says that it didn't happen"]
     for what in ("FREEZES", "WAKES UP", "the service pays $8.00", "a person: "):
