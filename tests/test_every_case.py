@@ -129,9 +129,10 @@ def test_the_table() -> None:
         *(1200 * [result(Case("lookup", twist="tight"))]),
     ]
     lines = list(table(results))
-    assert lines[5] == "\nLeft out:"
-    assert [line.split(",")[0] for line in lines[6:9]] == ["  local", "  read", "  two crashes"]
-    assert words([*lines[:5], *lines[9:]]) == [
+    assert lines[5].startswith('\nIn the rows called "twice"')
+    assert lines[6] == "\nLeft out:"
+    assert [line.split(",")[0] for line in lines[7:10]] == ["  local", "  read", "  two crashes"]
+    assert words([*lines[:5], *lines[10:]]) == [
         ["cases", "kept", "gap", "broken", "paid:", "never", "once", "twice"],
         ["read", "plain", "1", "1", "0", "0", "1", "0", "0"],
         ["lookup", "plain", "3", "1", "1", "1", "0", "1", "2"],

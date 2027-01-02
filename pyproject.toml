@@ -1,6 +1,6 @@
 [project]
 name = "latch"
-version = "0.1.0"
+version = "1.0.0"
 description = "Runs AI agents that survive crashes without doing the same thing twice."
 readme = "README.md"
 license = "MIT"
