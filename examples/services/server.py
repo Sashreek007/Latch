@@ -1,6 +1,11 @@
-"""What the pretend services have in common. They speak JSON over HTTP, like real ones do."""
+"""What the pretend services have in common. They speak JSON over HTTP, like real ones do.
+
+With PORT=9001 before the command, a service listens there. With PORT=0 it takes any free port, and
+prints which. DELAY=5 says how many seconds late a request is, if it's told to be late.
+"""
 
 import json
+import os
 import time
 from collections.abc import Mapping
 from contextlib import suppress
@@ -14,18 +19,25 @@ from urllib.parse import parse_qsl, urlsplit
 type Reply = tuple[int, Any]  # the HTTP status, and what to send back as JSON
 
 
+def port(usual: int) -> int:
+    """Where a service listens, if nobody says anything else."""
+    return int(os.environ.get("PORT") or usual)
+
+
 class Service(ThreadingHTTPServer):
     """One of these for each service. It writes down what it really did."""
 
     daemon_threads = True  # Ctrl-C doesn't wait for anyone
-    delay = 30.0  # seconds, for a request that we tell it to delay
+    delay = float(os.environ.get("DELAY") or 30)  # seconds, for a request that we tell it to delay
     break_time = 30.0  # seconds, if we tell it to take a break
 
     def __init__(self, port: int) -> None:
         super().__init__(("127.0.0.1", port), Handler)  # only this computer can reach it
         self.record: list[dict[str, Any]] = []
+        self.requests_to_lose = 0
         self.replies_to_lose = 0
         self.requests_to_delay = 0
+        self.on_their_way = 0  # requests that somebody has sent, but that haven't arrived yet
         self.busy_until = 0.0
         self.lock = Lock()  # each request has its own thread, and they all use the record
 
@@ -48,6 +60,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self) -> None:
         """What it did. With `?order=1042` at the end, only what it did for that order."""
+        if self.path == "/on-their-way":
+            return self.reply(200, self.server.on_their_way)
         asked = dict(parse_qsl(urlsplit(self.path).query))
         found = [
             done
@@ -58,6 +72,9 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:
         body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
+        if self.path == "/lose-next-request":
+            self.server.requests_to_lose += 1
+            return self.reply(200, "The next request gets lost")
         if self.path == "/lose-next-reply":
             self.server.replies_to_lose += 1
             return self.reply(200, "The next reply gets lost")
@@ -74,13 +91,22 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(503, {"error": "Too busy"}, {"Retry-After": str(ceil(busy))})
 
         with self.server.lock:
-            slow = self.server.requests_to_delay > 0
+            lost = self.server.requests_to_lose > 0
+            self.server.requests_to_lose -= lost
+            slow = not lost and self.server.requests_to_delay > 0
             self.server.requests_to_delay -= slow
+            self.server.on_their_way += lost or slow
+        if lost:
+            print("Lost:   a request never arrives", flush=True)
+            self.connection.recv(1)  # until the other side hangs up
+            self.server.on_their_way -= 1
+            return
         if slow:
             print(f"Slow:   a request is {self.server.delay} seconds late", flush=True)
             time.sleep(self.server.delay)
         with self.server.lock:
             status, answer = self.server.answer(self.headers, json.loads(body))
+            self.server.on_their_way -= slow
             lose = self.server.replies_to_lose > 0
             self.server.replies_to_lose -= lose
         if lose:

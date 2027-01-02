@@ -52,3 +52,19 @@ jobs:
         run: docker compose up --wait
       - name: Crash a worker at every place
         run: uv run latch-lab run --quick
+
+  comparison:
+    name: Comparison
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Download the project
+        uses: actions/checkout@v7
+      - name: Install uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - name: Install Python and the libraries
+        run: uv sync --locked
+      - name: Start Postgres
+        run: docker compose up --wait
+      - name: The same crash for every version, twice
+        run: uv run python -m compare.crash --runs 2
