@@ -7,7 +7,16 @@ import pytest
 from psycopg import AsyncConnection
 from psycopg.errors import CheckViolation, ForeignKeyViolation, UniqueViolation
 
-from latch.core.events import ActionPlanned, ActionSent, Event, Hold, RunStarted
+from latch.core.events import (
+    ActionPlanned,
+    ActionSent,
+    ActionSettled,
+    ActionUnsure,
+    Event,
+    Hold,
+    Outcome,
+    RunStarted,
+)
 from latch.core.money import Money, usd
 from latch.store.budgets import NotEnough, hold
 from latch.store.runs import append, history, start
@@ -211,3 +220,89 @@ async def test_takes_the_money_from_the_right_budget(database: AsyncConnection) 
     ]
     with pytest.raises(LookupError, match="This run has no budget 'model'"):
         await hold(database, other, "a1", "model", Money(0))
+
+
+async def money(database: AsyncConnection) -> list[tuple[int, int]]:
+    """What's held and what's spent in each budget."""
+    cursor = await database.execute("SELECT held, spent FROM budgets ORDER BY id")
+    return await cursor.fetchall()
+
+
+async def holds(database: AsyncConnection) -> list[tuple[str, int, int, str]]:
+    cursor = await database.execute(
+        "SELECT action_id, try, amount, status FROM holds ORDER BY budget_id, action_id, try"
+    )
+    return await cursor.fetchall()
+
+
+async def send(database: AsyncConnection, run_id: UUID, action_id: str, dollars: str) -> None:
+    sent = ActionSent(action_id=action_id, hold=Hold(budget="refunds", amount=usd(dollars)))
+    if action_id != "a1":
+        planned = ActionPlanned(action_id=action_id, tool="refund", arguments={})
+        await append(database, run_id, 0, planned, "ready")
+    await append(database, run_id, 0, sent, "ready")
+
+
+@pytest.mark.parametrize(
+    ("outcome", "status", "spent"),
+    [("happened", "spent", "8"), ("did_not_happen", "released", "0"), ("refused", "released", "0")],
+)
+async def test_when_an_action_is_over_its_money_is_spent_or_free(
+    database: AsyncConnection, outcome: Outcome, status: str, spent: str
+) -> None:
+    before, mine, after = [await planned_run(database, refunds="20") for _ in range(3)]
+    for run_id in (before, mine, after):
+        await send(database, run_id, "a1", "8")
+    await send(database, mine, "a2", "5")
+    settled = ActionSettled(action_id="a1", outcome=outcome, result="")
+
+    await append(database, mine, 0, settled, "ready")
+
+    assert await money(database) == [(usd("8"), 0), (usd("5"), usd(spent)), (usd("8"), 0)]
+    assert await holds(database) == [
+        ("a1", 1, usd("8"), "held"),
+        ("a1", 1, usd("8"), status),
+        ("a2", 1, usd("5"), "held"),
+        ("a1", 1, usd("8"), "held"),
+    ]
+
+
+async def test_while_nobody_knows_the_money_stays_held(database: AsyncConnection) -> None:
+    run_id = await planned_run(database, refunds="20")
+    await send(database, run_id, "a1", "20")
+    unsure = ActionUnsure(action_id="a1", reason="TimeoutError()")
+    await append(database, run_id, 0, unsure, "ready")
+    assert await money(database) == [(usd("20"), 0)]
+    with pytest.raises(NotEnough):
+        await send(database, run_id, "a2", "0.01")
+
+    await append(database, run_id, 0, ActionSent(action_id="a1"), "ready")  # the same money
+    settled = ActionSettled(action_id="a1", outcome="did_not_happen", result="")
+    await append(database, run_id, 0, settled, "ready")
+    assert await money(database) == [(0, 0)]
+    planned = ActionSent(action_id="a2", hold=Hold(budget="refunds", amount=usd("20")))
+    await append(database, run_id, 0, planned, "ready")  # now it's free for something else
+    assert await money(database) == [(usd("20"), 0)]
+
+
+async def test_the_money_and_the_result_are_saved_together(
+    database: AsyncConnection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run_id = await planned_run(database, refunds="20")
+    await send(database, run_id, "a1", "8")
+    settled = ActionSettled(action_id="a1", outcome="happened", result="Refunded")
+
+    def crash(event: Event) -> str:
+        raise RuntimeError
+
+    with monkeypatch.context() as now, pytest.raises(RuntimeError):
+        now.setattr("latch.store.runs.to_json", crash)
+        await append(database, run_id, 0, settled, "ready")
+    assert await money(database) == [(usd("8"), 0)]
+    assert (await states(database), await holds(database)) == (
+        ["sent"],
+        [("a1", 1, usd("8"), "held")],
+    )
+
+    await append(database, run_id, 0, settled, "ready")
+    assert await money(database) == [(0, usd("8"))]

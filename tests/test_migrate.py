@@ -88,6 +88,10 @@ async def test_runs_from_before_get_their_actions_too(
         asks[1],
         ("halfway", "a2", "look_up_order", "planned"),
     ]
+
+    for file in FILES.glob("*.sql"):  # today's code needs the newer tables too
+        shutil.copy(file, files)
+    await migrate(connection)
     await append(connection, ids["halfway"], 0, found, "ready")  # and it can be finished
     assert (await actions())[3] == ("halfway", "a2", "look_up_order", "settled")
 

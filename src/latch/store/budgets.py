@@ -51,3 +51,20 @@ async def hold(
         " FROM holds WHERE run_id = %(run)s AND action_id = %(action)s",
         {"run": run_id, "action": action_id, "budget": budget_id, "amount": amount},
     )
+
+
+async def settle(connection: AsyncConnection, run_id: UUID, action_id: str, happened: bool) -> None:
+    """Turns the money that's held for an action into spent money, or gives it back.
+
+    Does nothing if there is none. Has to be in the transaction that saves the event.
+    """
+    cursor = await connection.execute(
+        "UPDATE holds SET status = %s WHERE run_id = %s AND action_id = %s AND status = 'held'"
+        " RETURNING budget_id, amount",
+        ["spent" if happened else "released", run_id, action_id],
+    )
+    for budget_id, amount in await cursor.fetchall():
+        await connection.execute(
+            "UPDATE budgets SET held = held - %s, spent = spent + %s WHERE id = %s",
+            [amount, amount if happened else 0, budget_id],
+        )
