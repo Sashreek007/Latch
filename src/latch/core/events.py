@@ -57,6 +57,7 @@ class ActionSent(BaseModel, frozen=True, extra="forbid"):
     type: Literal["action_sent"] = "action_sent"
     action_id: str
     key_until: datetime | None = None  # the service may have forgotten the key after this
+    certain_at: datetime | None = None  # it can't arrive any more after this
 
 
 class ActionSettled(BaseModel, frozen=True, extra="forbid"):

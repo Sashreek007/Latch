@@ -115,6 +115,14 @@ def test_the_last_try_says_how_long_the_key_works() -> None:
     assert apply(replace(planned, key_until=NOON), SENT).key_until is None
 
 
+def test_the_last_try_says_when_it_cant_arrive_any_more() -> None:
+    planned = RunState(open_action=PLANNED, action_status="planned")
+    with_window = ActionSent(action_id="a2", certain_at=NOON)
+
+    assert apply(planned, with_window) == replace(planned, action_status="sent", certain_at=NOON)
+    assert apply(replace(planned, certain_at=NOON), SENT).certain_at is None
+
+
 def test_fold_goes_through_all_the_events() -> None:
     events = [STARTED, PLANNED, SENT, SETTLED, FINISHED]
 

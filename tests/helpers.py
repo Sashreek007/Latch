@@ -84,6 +84,15 @@ async def finish(
         pass
 
 
+async def work_for(
+    seconds: int, database: AsyncConnection, clock: PretendClock, agent: Agent
+) -> None:
+    """After an error a run sleeps. So the clock moves on until nobody has anything to do."""
+    for _ in range(seconds):
+        await finish(database, clock, agent)
+        clock.advance(1)
+
+
 @contextmanager
 def running(service: Service) -> Generator[httpx.Client]:
     """The service works in the background, and you get a client that knows its address."""

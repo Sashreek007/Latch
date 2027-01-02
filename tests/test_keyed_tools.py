@@ -26,9 +26,9 @@ from latch.core.events import (
 )
 from latch.core.steps import MODEL, Answer, UseTool
 from latch.models.scripted import ScriptedModel
-from latch.store.runs import LEASE, append, history, start
-from latch.worker.loop import Agent, take_a_turn
-from tests.helpers import NOON, PretendClock, after, another, ignore, running, stop
+from latch.store.runs import append, history, start
+from latch.worker.loop import Agent
+from tests.helpers import NOON, PretendClock, after, another, running, work_for
 
 STARTED = RunStarted(agent="refunds", task="My mug arrived broken")
 REFUND = UseTool(tool="refund", arguments={"order": 1042, "dollars": 8})
@@ -69,16 +69,6 @@ async def start_at(database: AsyncConnection, events: int) -> UUID:
     for event in BEFORE[1:events]:
         await append(database, run_id, 0, event, "ready")
     return run_id
-
-
-async def work_for(
-    seconds: int, database: AsyncConnection, clock: PretendClock, agent: Agent
-) -> None:
-    """After an error a run sleeps. So the clock moves on until nobody has anything to do."""
-    for _ in range(seconds):
-        while await take_a_turn(database, clock, LEASE, lambda name: agent, ignore, stop):
-            pass
-        clock.advance(1)
 
 
 @pytest.fixture
