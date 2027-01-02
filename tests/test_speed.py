@@ -25,7 +25,7 @@ async def test_it_measures_real_workers() -> None:
     """Two runs for the first number, and 21 steps in each. The first step has no one before it."""
     speed = await measure(kills=3, lease=LEASE, how_many=2, runs=16)
     assert len(speed.steps) == 2 * 20
-    assert all(0 < took < 1000 for took in speed.steps)
+    assert all(0.5 < took < 1000 for took in speed.steps)  # in milliseconds, so not seconds
     assert speed.together > 1
     assert (speed.workers, speed.lease) == (2, LEASE)
     assert len(speed.recovery) == 3
