@@ -10,6 +10,7 @@ import pytest
 from psycopg import AsyncConnection
 
 from latch.core.events import (
+    MODEL,
     ActionSent,
     ActionSettled,
     EmptyBudget,
@@ -21,8 +22,8 @@ from latch.core.events import (
 )
 from latch.core.money import Money, usd
 from latch.core.person import go_on
-from latch.core.steps import MODEL, Answer, UseTool
-from latch.models.reply import Reply
+from latch.core.steps import Answer, UseTool
+from latch.models.model import NoAnswer, Reply
 from latch.models.scripted import ScriptedModel
 from latch.store.budgets import share
 from latch.store.runs import decide, history, start
@@ -271,11 +272,11 @@ async def test_a_later_try_without_money_is_no_clear_no(database: AsyncConnectio
     buy = UseTool(tool="buy_report", arguments={"amount": "2"})
     run_id = await new_run(database, reports="3")
     agent = Agent("refunds", ScriptedModel([buy, Answer(text="Done")]), [buy_report])
-    await work_for(60, database, PretendClock(), agent)
+    await work_for(200, database, PretendClock(), agent)
 
     events = await history(database, run_id)
     assert isinstance(events[-1], RunWaiting)
-    assert [e.type for e in events[6:]] == ["action_unsure", *["try_failed"] * 4, "run_waiting"]
+    assert [e.type for e in events[6:]] == ["action_unsure", *["try_failed"] * 7, "run_waiting"]
     assert await budget(database, run_id, "reports") == (usd("2"), 0)
 
 
@@ -298,11 +299,19 @@ async def test_a_bill_thats_too_high_makes_the_run_wait(database: AsyncConnectio
     assert await budget(database, run_id, MODEL) == (0, usd("0.50"))
 
 
+async def test_a_no_from_the_model_has_a_price_too(database: AsyncConnection) -> None:
+    run_id = await new_run(database, model="1")
+    script = [NoAnswer("It can't help with that")]
+    agent = Agent("refunds", ScriptedModel(script, most=usd("0.10"), price=usd("0.03")), [])
+    await finish(database, PretendClock(), agent)
+    assert await budget(database, run_id, MODEL) == (0, usd("0.03"))
+
+
 async def test_a_model_that_costs_money_needs_a_budget(database: AsyncConnection) -> None:
     run_id = await new_run(database, refunds="300")
     asked: list[BaseException | None] = [AssertionError("It was asked")]
     agent = Agent("refunds", Model(SCRIPT, most=usd("0.01"), problems=asked), [refund])
-    await work_for(60, database, PretendClock(), agent)
+    await work_for(200, database, PretendClock(), agent)
 
     last = (await history(database, run_id))[-1]
     assert isinstance(last, RunWaiting)

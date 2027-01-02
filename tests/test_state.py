@@ -4,6 +4,7 @@ import pytest
 
 from latch.core.actions import ActionStatus
 from latch.core.events import (
+    MODEL,
     ActionPlanned,
     ActionSent,
     ActionSettled,
@@ -135,11 +136,20 @@ def test_remembers_if_it_was_more_than_what_was_held(cost: Money | None, too_muc
     settled = SETTLED.model_copy(update={"cost": cost})
     state = fold([STARTED, PLANNED, *sent, settled])  # the second try uses the same money
     reason = "refund cost $0.000011, and only $0.00001 was held"
-    assert state.too_much == (reason if too_much else None)
+    assert state.trouble == (reason if too_much else None)
 
-    later = [PLANNED, SENT, SETTLED.model_copy(update={"cost": 99})]  # this one never held money
-    assert fold([STARTED, PLANNED, *sent, settled, *later]).too_much == state.too_much
-    assert apply(state, PersonDecided(decision="go_on")).too_much is None
+    assert apply(state, PersonDecided(decision="go_on")).trouble is None
+
+
+@pytest.mark.parametrize(("tool", "outcome"), [(MODEL, "happened"), ("refund", "refused")])
+def test_only_a_no_from_the_model_is_trouble(tool: str, outcome: Outcome) -> None:
+    def after(tool: str, outcome: Outcome) -> RunState:
+        planned = ActionPlanned(action_id="a2", tool=tool, arguments={})
+        settled = ActionSettled(action_id="a2", outcome=outcome, result="I can't help with that")
+        return fold([STARTED, planned, SENT, settled])
+
+    assert after(MODEL, "refused").trouble == "The model gave no answer. I can't help with that"
+    assert after(tool, outcome).trouble is None
 
 
 def test_fold_goes_through_all_the_events() -> None:

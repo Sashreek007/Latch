@@ -7,7 +7,7 @@ from typing import Any
 import httpx
 from psycopg import AsyncConnection
 
-from latch.core.actions import DidNotHappen, Found, NotFound, Refused
+from latch.core.actions import DidNotHappen, Found, NotFound, Refused, TryLater
 from latch.core.money import Money, in_dollars
 from latch.tools.tool import tool
 
@@ -28,6 +28,9 @@ async def call(method: str, url: str, **more: Any) -> Any:
     """Sends a request to a service, and returns its reply."""
     async with httpx.AsyncClient(timeout=TIMEOUT) as client:
         reply = await client.request(method, url, **more)
+    if reply.status_code in (429, 503):  # it's too busy, and maybe it says for how long
+        wait = timedelta(seconds=int(reply.headers.get("Retry-After", 0)))
+        raise TryLater(reply.json()["error"], wait)
     if reply.is_client_error:  # 400 to 499: it understood us, and said no
         raise Refused(reply.json()["error"])
     reply.raise_for_status()  # 500 and more: it broke, and maybe after it had done the work

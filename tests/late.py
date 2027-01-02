@@ -1,7 +1,6 @@
 """The mug shop's agent, but its model needs a second. Long enough to freeze a worker meanwhile."""
 
-from dataclasses import replace
-
 from examples.support import agent
+from tests.helpers import with_wait
 
-support = replace(agent.support, model=replace(agent.support.model, wait=1))
+support = with_wait(agent.support, 1)

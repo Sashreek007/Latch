@@ -1,10 +1,9 @@
 """How a person can help a run that Latch can't go on with by itself."""
 
-from latch.core.events import ActionSettled, Event, PersonDecided
+from latch.core.events import MODEL, ActionSettled, Event, PersonDecided
 from latch.core.money import Money
 from latch.core.retry import MAX_TRIES
 from latch.core.state import RunState
-from latch.core.steps import MODEL
 
 
 class NoQuestion(Exception):
@@ -35,14 +34,14 @@ def answer(state: RunState, happened: bool) -> list[Event]:
 
 
 def can_go_on(state: RunState) -> bool:
-    """Latch gave up, or it was about money. So it does no harm to let it try again."""
+    """Nothing is unsure, or Latch gave up. So it does no harm to let it try again."""
     gave_up = state.failed_tries >= MAX_TRIES
-    money = state.empty is not None or state.too_much is not None
-    return state.status == "stopped" or (state.status == "waiting" and (gave_up or money))
+    seen = state.empty is not None or state.trouble is not None  # by now, somebody knows about it
+    return state.status == "stopped" or (state.status == "waiting" and (gave_up or seen))
 
 
 def go_on(state: RunState, add: Money | None = None) -> list[Event]:
-    """Gives the run five more tries, 50 more steps, and maybe more money."""
+    """Gives the run eight more tries, 50 more steps, and maybe more money."""
     if can_answer(state) and state.open_action is not None and not can_go_on(state):
         raise NoQuestion(f"First, somebody has to find out if {state.open_action.tool} happened.")
     if not can_go_on(state):

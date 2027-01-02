@@ -1,6 +1,7 @@
 """Where an action can be, where it can go from there, and what a tool can say about it."""
 
 from dataclasses import dataclass
+from datetime import timedelta
 from typing import Literal
 
 ActionStatus = Literal["planned", "sent", "unsure", "settled"]
@@ -19,6 +20,17 @@ class DidNotHappen(Exception):
 
 class Refused(Exception):
     """A tool raises this if the service clearly said no. The model reads the message."""
+
+
+class TryLater(Exception):
+    """A tool or a model raises this if the service is busy and says for how long.
+
+    It's an error like any other, so it may have happened. Only the next try comes later.
+    """
+
+    def __init__(self, reason: str, wait: timedelta) -> None:
+        super().__init__(reason)
+        self.wait = wait
 
 
 @dataclass(frozen=True)

@@ -3,7 +3,7 @@
 import asyncio
 from collections.abc import Callable, Generator
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from threading import Thread
 from uuid import UUID
@@ -13,6 +13,7 @@ from psycopg import AsyncConnection
 
 from examples.services.server import Service
 from latch.core.events import Event
+from latch.models.scripted import ScriptedModel
 from latch.store.database import LOCAL
 from latch.store.runs import LEASE
 from latch.worker.loop import Agent, take_a_turn
@@ -95,6 +96,12 @@ async def work_for(
     for _ in range(seconds):
         await finish(database, clock, agent)
         clock.advance(1)
+
+
+def with_wait(agent: Agent, seconds: float) -> Agent:
+    """The same agent, but its script waits this long before each answer."""
+    assert isinstance(agent.model, ScriptedModel)
+    return replace(agent, model=replace(agent.model, wait=seconds))
 
 
 @contextmanager

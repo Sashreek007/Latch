@@ -11,8 +11,9 @@ from uuid import UUID
 
 from psycopg import AsyncConnection, OperationalError
 
-from latch.core.actions import DidNotHappen, Found, Refused, StillUnsure
+from latch.core.actions import DidNotHappen, Found, Refused, StillUnsure, TryLater
 from latch.core.events import (
+    MODEL,
     ActionPlanned,
     ActionSent,
     ActionSettled,
@@ -28,8 +29,8 @@ from latch.core.money import NOTHING, Money
 from latch.core.retry import pause
 from latch.core.settle import AskPerson, LookUp, SendAgain, WaitUntil, settle
 from latch.core.state import RunState, apply, fold
-from latch.core.steps import MODEL, Do, Doubt, Finish, Plan, Stop, Wait, next_step
-from latch.models.scripted import ScriptedModel
+from latch.core.steps import Do, Doubt, Finish, Plan, Stop, Wait, next_step
+from latch.models.model import Model, NoAnswer, NotBilled
 from latch.store.budgets import NotEnough
 from latch.store.clock import Clock
 from latch.store.runs import LostLease, append, claim, history, lock, put_back, renew
@@ -37,13 +38,14 @@ from latch.tools.tool import Tool, WrongRequest, find
 
 LOOK_AGAIN = 1  # seconds, when there was nothing to claim
 LOOK_LATER = timedelta(minutes=1)  # when a run has an error that can't even be saved
+ASK_WITHIN = timedelta(minutes=2)  # the model. Each tool has its own limit.
 SEND_WITHIN = timedelta(seconds=5)  # after it was saved as sent. Later could be too late.
 
 
 @dataclass(frozen=True)
 class Agent:
     name: str
-    model: ScriptedModel
+    model: Model
     tools: Sequence[Tool]
     budgets: Mapping[str, Money] = field(default_factory=dict[str, Money])  # for each run
 
@@ -143,7 +145,8 @@ async def try_later(
         if state.open_action is not None and state.action_status == "sent":
             # A timeout, for example. So it may have happened.
             action_id = state.open_action.action_id
-            problem = ActionUnsure(action_id=action_id, reason=repr(error))
+            cost = NOTHING if isinstance(error, NotBilled) else None
+            problem = ActionUnsure(action_id=action_id, reason=repr(error), cost=cost)
         else:
             problem = TryFailed(reason=repr(error))
         await turn.save(state, problem)
@@ -152,6 +155,8 @@ async def try_later(
         if isinstance(todo, Wait):  # this was the last try, so don't let the person wait too
             await turn.save(state, RunWaiting(reason=todo.reason))
         sleep = pause(state.failed_tries, random.random())
+        if isinstance(error, TryLater):
+            sleep += error.wait
     except OperationalError:  # Postgres is gone, so the worker has to connect again
         raise
     except LostLease:  # the run is somebody else's problem now
@@ -237,7 +242,7 @@ async def do(
                 return time
             case LookUp():
                 assert tool.lookup is not None  # every tool of this kind has one
-                answer = await tool.lookup(key, **arguments)
+                answer = await within(tool.time_limit, tool.lookup(key, **arguments))
                 if isinstance(answer, Found):
                     return await turn.save(state, happened(action_id, answer.result))
                 # It wasn't found, and it can't arrive any more. So go on, and send it again.
@@ -248,7 +253,9 @@ async def do(
     # Only a tool that reads may happen twice, so that one has to pay for each try.
     hold = tool.cost(arguments) if tool.kind == "read" or not unsure else None
 
-    call = partial(tool, **arguments)
+    async def call(*first: object) -> str:
+        return await within(tool.time_limit, tool(*first, **arguments))
+
     try:
         if tool.kind == "local":
             await do_here(turn, state, action_id, partial(call, turn.connection))
@@ -267,24 +274,40 @@ async def do(
 
 
 async def ask(
-    turn: Turn, model: ScriptedModel, events: Sequence[Event], state: RunState, action_id: str
+    turn: Turn, model: Model, events: Sequence[Event], state: RunState, action_id: str
 ) -> None:
     """Asking twice does no harm, but each try can be billed. So each one holds its own money."""
-    most = await model.most_it_can_cost(events)
+    most = await within(ASK_WITHIN, model.most_it_can_cost(events))
     hold = Hold(budget=MODEL, amount=most) if most > NOTHING else None
     try:
         await turn.save(state, ActionSent(action_id=action_id, hold=hold))
     except NotEnough as problem:  # so the model can't be asked what to do about it
         return await turn.save(state, RunWaiting(reason=str(problem), empty=problem.empty))
+    reply = await within(ASK_WITHIN, model.ask(events))
+    if isinstance(reply.step, NoAnswer):
+        outcome, result = "refused", reply.step.reason
+    else:
+        outcome, result = "happened", reply.step.model_dump_json()
+    await turn.save(
+        state,
+        ActionSettled(action_id=action_id, outcome=outcome, result=result, cost=reply.cost),
+    )
+
+
+async def within[T](limit: timedelta, call: Awaitable[T]) -> T:
+    """Stops waiting after this time. That doesn't mean that nothing happened."""
+    timer = asyncio.timeout(limit.total_seconds())
     try:
-        reply = await model.ask(events)
-    except (DidNotHappen, Refused) as no:
-        return await turn.save(state, said_no(action_id, no))
-    await turn.save(state, happened(action_id, reply.step.model_dump_json(), reply.cost))
+        async with timer:
+            return await call
+    except TimeoutError:
+        if timer.expired():
+            raise TimeoutError(f"It took longer than {limit.total_seconds():g} seconds") from None
+        raise  # the tool gave up by itself
 
 
-def happened(action_id: str, result: object, cost: Money | None = None) -> ActionSettled:
-    return ActionSettled(action_id=action_id, outcome="happened", result=str(result), cost=cost)
+def happened(action_id: str, result: object) -> ActionSettled:
+    return ActionSettled(action_id=action_id, outcome="happened", result=str(result))
 
 
 def said_no(action_id: str, no: DidNotHappen | Refused) -> ActionSettled:

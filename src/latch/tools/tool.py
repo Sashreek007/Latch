@@ -11,10 +11,9 @@ from psycopg import AsyncConnection
 from pydantic import AfterValidator, BaseModel, ValidationError, create_model
 
 from latch.core.actions import Found, NotFound
-from latch.core.events import Arguments, Hold
+from latch.core.events import MODEL, Arguments, Hold
 from latch.core.money import Money, usd
 from latch.core.settle import Kind
-from latch.core.steps import MODEL
 
 # These kinds get their first argument from Latch. The model never hears about it.
 FIRST: dict[Kind, tuple[str, type]] = {
@@ -22,6 +21,8 @@ FIRST: dict[Kind, tuple[str, type]] = {
     "keyed": ("key", str),
     "lookup": ("key", str),
 }
+
+TIME_LIMIT = timedelta(minutes=10)  # if a tool doesn't say anything else
 
 # The model writes an amount as text, like "8.50". The function gets it as Money.
 DOLLARS = Annotated[str, AfterValidator(usd)]
@@ -45,6 +46,7 @@ class Tool:
     late_window: timedelta | None = None
     spends: str | None = None  # the name of a budget
     amount: str | None = None  # the argument that says how much
+    time_limit: timedelta = TIME_LIMIT
 
     def __call__(self, *args: Any, **kwargs: Any) -> Awaitable[str]:
         """Makes `refund(1042)` work, as if it was still a function."""
@@ -86,6 +88,7 @@ def tool(
     lookup: Lookup | None = None,
     late_window: timedelta | None = None,
     spends: str | None = None,
+    time_limit: timedelta = TIME_LIMIT,
 ) -> Callable[[Callable[..., Awaitable[str]]], Tool]:
     """Write `@tool(kind="read")` above a function to turn it into a tool.
 
@@ -101,6 +104,8 @@ def tool(
     late window says how long a request can be on its way, before "not found" can be believed.
 
     A tool that gives money away says which budget it spends. One of its arguments is the Money.
+
+    After the time limit, Latch stops waiting for the tool. It may still have happened.
     """
 
     def label(function: Callable[..., Awaitable[str]]) -> Tool:
@@ -141,6 +146,7 @@ def tool(
             late_window,
             spends,
             amount,
+            time_limit,
         )
 
     return label

@@ -239,7 +239,7 @@ def continue_a_run(
     run_id: UUID,
     add: Annotated[str | None, typer.Option(help="Dollars, if the run's budget was empty.")] = None,
 ) -> None:
-    """Let a run go on that was stopped, had five errors in a row, or ran out of money."""
+    """Let a run go on that was stopped, had eight errors in a row, or ran out of money."""
     more = None if add is None else read_dollars(add)
     help_a_run(run_id, lambda state: go_on(state, more))
 

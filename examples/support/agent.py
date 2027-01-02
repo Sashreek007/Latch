@@ -14,17 +14,14 @@ from latch.core.steps import Answer, UseTool
 from latch.models.scripted import ScriptedModel
 from latch.worker.loop import Agent
 
-support = Agent(
-    name="support",
-    model=ScriptedModel(
-        [
-            UseTool(tool="look_up_order", arguments={"order": 1042}),
-            Answer(text="Order 1042 is one blue mug, and it was delivered."),
-        ],
-        wait=1,
-    ),
-    tools=[look_up_order],
+where_is_it = ScriptedModel(
+    [
+        UseTool(tool="look_up_order", arguments={"order": 1042}),
+        Answer(text="Order 1042 is one blue mug, and it was delivered."),
+    ],
+    wait=1,
 )
+support = Agent(name="support", model=where_is_it, tools=[look_up_order])
 
 notes = Agent(
     name="notes",
@@ -78,7 +75,7 @@ emails = Agent(
 # A scripted model is free. This one has a pretend price, and a budget that's soon empty.
 thrifty = Agent(
     name="thrifty",
-    model=replace(support.model, most=usd("0.05"), price=usd("0.02")),
+    model=replace(where_is_it, most=usd("0.05"), price=usd("0.02")),
     tools=[look_up_order],
     budgets={"model": usd("0.06")},
 )
