@@ -58,7 +58,8 @@ def test_every_combination_that_is_possible() -> None:
 class ShortPlay:
     """Plays nothing. It has three places, and one more after each crash."""
 
-    def __init__(self, case: Case, *connections: AsyncConnection) -> None:
+    def __init__(self, case: Case, *connections: AsyncConnection, bug: str) -> None:
+        assert bug == "B7"
         self.case = case
 
     async def play(self) -> Any:
@@ -68,7 +69,7 @@ class ShortPlay:
 
 async def troubles(calm: Case, quick: bool) -> list[str]:
     nowhere = cast("tuple[AsyncConnection, AsyncConnection]", (None, None))
-    cases = [story.case async for story in with_trouble(calm, nowhere, quick)]
+    cases = [story.case async for story in with_trouble(calm, nowhere, quick, "B7")]
     return [str(case).removeprefix(str(calm)) for case in cases]
 
 
@@ -139,15 +140,19 @@ def test_the_table() -> None:
         ["lookup/ok/plain/crash7"],
         ["1,", "no", "silent", "repeats:", "Because"],
         ["4,", "never", "over", "budget:", "Because"],
-        "1 broken. To see one: latch-lab run --case lookup/ok/plain/crash7".split(),
+        ["1", "broken:"],
+        ["1", "1,", "no", "silent", "repeats"],
+        ["1", "4,", "never", "over", "budget"],
+        "To see one: latch-lab run --case lookup/ok/plain/crash7".split(),
     ]
+    assert list(table(results, "B3"))[-1] == lines[-1] + " --bug B3"
 
 
 def test_the_table_shows_only_ten_failures() -> None:
     wrong = [result(Case("blind", crashes=(place,)), TWO) for place in range(1, 13)]
     lines = list(table(wrong))
     assert sum(line.strip().startswith("blind/") for line in lines) == 10
-    assert lines[-1].strip().startswith("12 broken")
+    assert lines[-3:-1] == ["\n12 broken:", "        12  2, no silent losses"]
 
 
 @pytest.mark.parametrize("promises", [(), (ONE,)])
@@ -158,8 +163,8 @@ def test_a_broken_promise_is_a_failure(
     case = Case("blind", crashes=(14,))
     bad = result(case, *promises)
 
-    def play_all(*arguments: object) -> dict[Case, list[Result]]:
-        return {case: [result(Case("blind")), bad]}
+    def play_all(*arguments: object) -> dict[str | None, list[Result]]:
+        return {None: [result(Case("blind")), bad]}
 
     def judge(story: Story) -> Result:
         return bad
@@ -223,5 +228,5 @@ async def test_the_database_is_gone_afterwards() -> None:
 
 async def test_one_story_needs_nothing_prepared(database: AsyncConnection) -> None:
     await prepare(database)
-    story = await play_one(Case("keyed"))
+    story = await play_one(Case("keyed"), bug=None)
     assert judge(story) == Result(Case("keyed"), 1, {}, known_gap=False)

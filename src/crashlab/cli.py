@@ -2,11 +2,12 @@
 
 import asyncio
 from collections import Counter
-from collections.abc import Iterable, Sequence
-from typing import Annotated
+from collections.abc import Iterable, Iterator, Sequence
+from typing import Annotated, Literal
 
 import typer
 
+from crashlab.bugs import BUGS
 from crashlab.every import LEFT_OUT, Result, calm_cases, judge, play_all, play_one
 from crashlab.recipe import KINDS, from_name
 from latch.core.settle import Kind
@@ -32,28 +33,52 @@ def run(
     quick: Annotated[
         bool, typer.Option("--quick", help="Leave out the cases with two crashes.")
     ] = False,
+    bug: Annotated[
+        Literal["B1", "B2", "B3", "B4", "B5", "B6", "B7", "B8"] | None,
+        typer.Option(help="Plant this bug in Latch first. Then promises have to break."),
+    ] = None,
 ) -> None:
     """Play all cases and print one table."""
+    if bug is not None:
+        typer.echo(f"With {bug}: Latch {BUGS[bug].what}.")
     if case is not None:
-        tell(case)
+        tell(case, bug)
         return
     kinds = kind or KINDS
     with typer.progressbar(length=len(list(calm_cases(kinds))), label="Crashing") as bar:
-        groups = play_all(kinds, quick, lambda: bar.update(1))
-    results = [result for group in groups.values() for result in group]
-    typer.echo("\n".join(table(results)))
+        results = play_all(kinds, quick, lambda: bar.update(1), [bug])[bug]
+    typer.echo("\n".join(table(results, bug)))
     if any(is_wrong(result) for result in results):
         raise typer.Exit(1)
 
 
-def tell(name: str) -> None:
+@app.command("bugs")
+def try_all_bugs() -> None:
+    """Plant each of the eight bugs, and see if the lab notices it."""
+    missed: list[str] = []
+    with typer.progressbar(length=len(BUGS) * len(list(calm_cases())), label="Crashing") as bar:
+        found = play_all(KINDS, True, lambda: bar.update(1), list(BUGS))
+    for name, bug in BUGS.items():
+        results = found[name]
+        wrong = [result for result in results if is_wrong(result)]
+        typer.echo(f"{name}  {bug.what:38}{len(wrong):>6,} of {len(results):,} cases broken")
+        typer.echo("\n".join(counted(wrong)))
+        if not any(why.startswith(bug.noticed) for result in wrong for why in result.broken):
+            missed.append(name)
+    if missed:
+        typer.echo(f"\nNot noticed: {', '.join(missed)}")
+        raise typer.Exit(1)
+    typer.echo("\nAll eight bugs are noticed.")
+
+
+def tell(name: str, bug: str | None) -> None:
     """One story, from beginning to end."""
     try:
         case = from_name(name)
     except ValueError as error:
         typer.echo(str(error), err=True)
         raise typer.Exit(1) from None
-    story = asyncio.run(play_one(case))
+    story = asyncio.run(play_one(case, bug))
     typer.echo("\n".join(story.diary))
     result = judge(story)
     for promise, problems in result.broken.items():
@@ -74,7 +99,7 @@ def is_wrong(result: Result) -> bool:
     return bool(result.broken) and not (result.known_gap and result.broken.keys() <= GAP)
 
 
-def table(results: Sequence[Result]) -> Iterable[str]:
+def table(results: Sequence[Result], bug: str | None = None) -> Iterator[str]:
     line = "{:8}{:10}{:>8}{:>8}{:>6}{:>8}{:>14}{:>8}{:>6}"
     yield line.format("", "", "cases", "kept", "gap", "broken", "paid: never", "once", "more")
     rows: dict[tuple[str, str], list[Result]] = {}
@@ -93,4 +118,13 @@ def table(results: Sequence[Result]) -> Iterable[str]:
         yield f"\n{result.case}"
         yield from (f"  {promise}: {why[0]}" for promise, why in result.broken.items())
     if wrong:
-        yield f"\n{len(wrong):,} broken. To see one: latch-lab run --case {wrong[0].case}"
+        yield f"\n{len(wrong):,} broken:"
+        yield from counted(wrong)
+        again = f"{wrong[0].case} --bug {bug}" if bug else str(wrong[0].case)
+        yield f"\nTo see one: latch-lab run --case {again}"
+
+
+def counted(wrong: Iterable[Result]) -> Iterator[str]:
+    """How often each promise was broken."""
+    for promise, number in sorted(Counter(p for result in wrong for p in result.broken).items()):
+        yield f"{number:>10,}  {promise}"

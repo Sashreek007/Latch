@@ -7,6 +7,7 @@ from uuid import UUID
 
 from psycopg import AsyncConnection
 
+from crashlab.bugs import plant
 from crashlab.clock import PretendClock, Time
 from crashlab.diary import Diary
 from crashlab.recipe import Case
@@ -56,8 +57,15 @@ async def prepare(connection: AsyncConnection) -> None:
 class Play:
     """Plays one case. Two workers can take part, and each has its own connection."""
 
-    def __init__(self, case: Case, first: AsyncConnection, second: AsyncConnection) -> None:
-        self.case = case
+    def __init__(
+        self,
+        case: Case,
+        first: AsyncConnection,
+        second: AsyncConnection,
+        *,
+        bug: str | None = None,
+    ) -> None:
+        self.case, self.bug = case, bug
         self.first, self.second = first, second
         self.time = Time()
         self.diary = Diary(self.time)
@@ -76,7 +84,7 @@ class Play:
         random.seed(str(self.case))  # so that the pauses are the same each time
         await self.first.execute("DELETE FROM lab_payments")
         self.run_id = await start(self.first, self.agent.new_run("Pay"), self.time.now)
-        with around_the_worker(self.trouble):
+        with plant(self.bug, self.trouble), around_the_worker(self.trouble):
             await self.work(self.first)
         self.time.pass_by(PATIENCE)  # everything that was late has arrived by now
         return Story(

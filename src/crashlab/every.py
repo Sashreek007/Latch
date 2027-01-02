@@ -48,7 +48,10 @@ def calm_cases(kinds: Sequence[Kind] = KINDS) -> Iterator[Case]:
 
 
 async def with_trouble(
-    calm: Case, connections: tuple[AsyncConnection, AsyncConnection], quick: bool
+    calm: Case,
+    connections: tuple[AsyncConnection, AsyncConnection],
+    quick: bool,
+    bug: str | None,
 ) -> AsyncGenerator[Story]:
     """The same case again and again: a crash at each place, a freeze at each place, two crashes.
 
@@ -56,7 +59,7 @@ async def with_trouble(
     """
 
     async def play(case: Case) -> Story:
-        return await Play(case, *connections).play()
+        return await Play(case, *connections, bug=bug).play()
 
     story = await play(calm)
     yield story
@@ -112,28 +115,41 @@ async def own_database() -> AsyncGenerator[tuple[AsyncConnection, AsyncConnectio
             await outside.execute(SQL("DROP DATABASE {} WITH (FORCE)").format(Identifier(name)))
 
 
-async def play_one(case: Case) -> Story:
+async def play_one(case: Case, bug: str | None) -> Story:
     async with own_database() as connections:
-        return await Play(case, *connections).play()
+        return await Play(case, *connections, bug=bug).play()
 
 
-def play_group(calm: Case, quick: bool) -> list[Result]:
+def play_group(calm: Case, quick: bool, bug: str | None) -> list[Result]:
     """Everything that can go wrong in one combination. It runs in a process of its own."""
 
     async def group() -> list[Result]:
         async with own_database() as connections:
-            return [judge(story) async for story in with_trouble(calm, connections, quick)]
+            return [judge(story) async for story in with_trouble(calm, connections, quick, bug)]
 
     return asyncio.run(group())
 
 
 def play_all(
-    kinds: Sequence[Kind], quick: bool, one_more: Callable[[], None]
-) -> dict[Case, list[Result]]:
-    """All combinations, as many at the same time as this computer has processors."""
-    calm = list(calm_cases(kinds))
+    kinds: Sequence[Kind],
+    quick: bool,
+    one_more: Callable[[], None],
+    bugs: Sequence[str | None] = (None,),
+) -> dict[str | None, list[Result]]:
+    """All combinations with each of these bugs, in one queue.
+
+    As many run at the same time as this computer has processors. On a Mac that's too many, because
+    everything goes through Docker's network, and that one is slow.
+    """
+    found: dict[str | None, list[Result]] = {bug: [] for bug in bugs}
     with ProcessPoolExecutor() as pool:
-        groups = {pool.submit(play_group, case, quick): case for case in calm}
+        groups = {
+            pool.submit(play_group, calm, quick, bug): bug
+            for bug in bugs
+            for calm in calm_cases(kinds)
+        }
         for _ in as_completed(groups):
             one_more()
-        return {case: group.result() for group, case in groups.items()}
+        for group, bug in groups.items():  # in the order of the cases, not in which they ended
+            found[bug] += group.result()
+    return found

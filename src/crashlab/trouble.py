@@ -13,7 +13,6 @@ from crashlab.diary import Diary
 from latch.cli.app import describe
 from latch.core.events import Event
 from latch.core.state import Status
-from latch.store import runs
 from latch.worker import loop
 
 
@@ -56,12 +55,13 @@ class Trouble:
 @contextmanager
 def around_the_worker(trouble: Trouble) -> Generator[None]:
     """Until this ends, a worker passes a place before and after each save, without knowing it."""
+    real_append, real_put_back = loop.append, loop.put_back
 
     async def append(
         connection: AsyncConnection, run_id: UUID, ticket: int, event: Event, status: Status
     ) -> int:
         await trouble.place(f"before saving {event.type}")
-        number = await runs.append(connection, run_id, ticket, event, status)
+        number = await real_append(connection, run_id, ticket, event, status)
         trouble.diary.write(f"saved {describe(number, event).strip()}")
         await trouble.place(f"after saving {event.type}")
         return number
@@ -70,7 +70,7 @@ def around_the_worker(trouble: Trouble) -> Generator[None]:
         connection: AsyncConnection, run_id: UUID, ticket: int, wake_at: datetime
     ) -> None:
         await trouble.place("before giving the run back")
-        await runs.put_back(connection, run_id, ticket, wake_at)
+        await real_put_back(connection, run_id, ticket, wake_at)
 
     with patch.object(loop, "append", append), patch.object(loop, "put_back", put_back):
         yield

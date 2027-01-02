@@ -1,0 +1,43 @@
+# Every night: all cases, also those with two crashes, and the eight planted bugs.
+name: Nightly crash lab
+
+on:
+  schedule:
+    - cron: "17 9 * * *" # UTC. Not at a full hour, because GitHub is busiest then.
+  workflow_dispatch: # a button on GitHub to start it by hand
+
+permissions:
+  contents: read # it can read the code, and change nothing
+
+jobs:
+  cases:
+    name: Every case
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Download the project
+        uses: actions/checkout@v7
+      - name: Install uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - name: Install Python and the libraries
+        run: uv sync --locked
+      - name: Start Postgres
+        run: docker compose up --wait
+      - name: Crash a worker at every place, once and twice
+        run: uv run latch-lab run
+
+  bugs:
+    name: Planted bugs
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Download the project
+        uses: actions/checkout@v7
+      - name: Install uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - name: Install Python and the libraries
+        run: uv sync --locked
+      - name: Start Postgres
+        run: docker compose up --wait
+      - name: See if the lab notices each bug
+        run: uv run latch-lab bugs
