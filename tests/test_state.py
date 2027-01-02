@@ -1,13 +1,23 @@
-from dataclasses import FrozenInstanceError
-from typing import Literal
+from dataclasses import FrozenInstanceError, replace
 
 import pytest
 
-from latch.core.events import ActionPlanned, ActionSettled, RunFinished, RunStarted, RunStopped
+from latch.core.actions import ActionStatus
+from latch.core.events import (
+    ActionPlanned,
+    ActionSent,
+    ActionSettled,
+    ActionUnsure,
+    Outcome,
+    RunFinished,
+    RunStarted,
+    RunStopped,
+)
 from latch.core.state import RunState, apply, fold
 
 STARTED = RunStarted(agent="support", task="My mug arrived broken")
 PLANNED = ActionPlanned(action_id="a2", tool="refund", arguments={"order": 1042})
+SENT = ActionSent(action_id="a2")
 SETTLED = ActionSettled(action_id="a2", outcome="happened", result="Refunded")
 FINISHED = RunFinished(answer="You got your money back.")
 
@@ -26,22 +36,39 @@ def test_a_started_run_is_ready() -> None:
 def test_a_planned_action_is_in_progress() -> None:
     before = RunState(steps=1, last_tool="look_up_order", last_result="A blue mug")
 
-    assert apply(before, PLANNED) == RunState(
-        open_action=PLANNED, steps=1, last_tool="look_up_order", last_result="A blue mug"
-    )
+    assert apply(before, PLANNED) == replace(before, open_action=PLANNED, action_status="planned")
 
 
-@pytest.mark.parametrize("outcome", ["happened", "did_not_happen", "refused"])
-def test_a_settled_action_is_a_finished_step(
-    outcome: Literal["happened", "did_not_happen", "refused"],
-) -> None:
+def test_a_sent_action_may_have_happened() -> None:
+    planned = RunState(open_action=PLANNED, action_status="planned", steps=1)
+    unsure = replace(planned, action_status="unsure")
+
+    for before in (unsure, planned):
+        assert apply(before, SENT) == replace(planned, action_status="sent")
+
+
+def test_an_unsure_action_is_not_a_finished_step() -> None:
+    sent = RunState(open_action=PLANNED, action_status="sent", steps=1, last_tool="look_up_order")
+    unsure = ActionUnsure(action_id="a2", reason="TimeoutError()")
+
+    assert apply(sent, unsure) == replace(sent, action_status="unsure")
+
+
+@pytest.mark.parametrize("status", ["sent", "unsure", "planned"])
+@pytest.mark.parametrize("outcome", ["refused", "did_not_happen", "happened"])
+def test_a_settled_action_is_a_finished_step(outcome: Outcome, status: ActionStatus) -> None:
     before = RunState(
-        open_action=PLANNED, steps=1, last_tool="look_up_order", last_result="A blue mug"
+        open_action=PLANNED,
+        action_status=status,
+        steps=1,
+        last_tool="look_up_order",
+        last_outcome="happened" if outcome == "refused" else "refused",
+        last_result="A mug",
     )
     settled = ActionSettled(action_id="a2", outcome=outcome, result="What came back")
 
     assert apply(before, settled) == RunState(
-        steps=2, last_tool="refund", last_result="What came back"
+        steps=2, last_tool="refund", last_outcome=outcome, last_result="What came back"
     )
 
 
@@ -62,12 +89,19 @@ def test_a_stopped_run_is_not_done() -> None:
 
 
 def test_fold_goes_through_all_the_events() -> None:
-    events = [STARTED, PLANNED, SETTLED, FINISHED]
+    events = [STARTED, PLANNED, SENT, SETTLED, FINISHED]
 
     assert fold(events) == RunState(
-        status="done", steps=1, last_tool="refund", last_result="Refunded"
+        status="done",
+        steps=1,
+        last_tool="refund",
+        last_outcome="happened",
+        last_result="Refunded",
     )
 
 
 def test_fold_shows_what_was_in_progress() -> None:
-    assert fold([STARTED, PLANNED]) == RunState(open_action=PLANNED)
+    planned = RunState(open_action=PLANNED, action_status="planned")
+
+    assert fold([STARTED, PLANNED]) == planned
+    assert fold([STARTED, PLANNED, SENT]) == replace(planned, action_status="sent")

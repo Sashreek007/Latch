@@ -31,6 +31,10 @@ Text = Annotated[str, AfterValidator(_storable)]
 Arguments = Annotated[dict[str, JsonValue], AfterValidator(_all_storable)]
 
 
+# How an action can end. There's no word for "unsure" here, because then it hasn't ended.
+Outcome = Literal["happened", "did_not_happen", "refused"]
+
+
 class RunStarted(BaseModel, frozen=True, extra="forbid"):
     type: Literal["run_started"] = "run_started"
     agent: str
@@ -46,13 +50,28 @@ class ActionPlanned(BaseModel, frozen=True, extra="forbid", allow_inf_nan=False)
     arguments: Arguments
 
 
+class ActionSent(BaseModel, frozen=True, extra="forbid"):
+    """The action is about to be sent. From now on it may have happened, even after a crash."""
+
+    type: Literal["action_sent"] = "action_sent"
+    action_id: str
+
+
 class ActionSettled(BaseModel, frozen=True, extra="forbid"):
     """We know for certain how an action ended."""
 
     type: Literal["action_settled"] = "action_settled"
     action_id: str
-    outcome: Literal["happened", "did_not_happen", "refused"]
+    outcome: Outcome
     result: Text
+
+
+class ActionUnsure(BaseModel, frozen=True, extra="forbid"):
+    """It was sent, but there was no clear answer. So it may have happened, or not."""
+
+    type: Literal["action_unsure"] = "action_unsure"
+    action_id: str
+    reason: Text
 
 
 class RunFinished(BaseModel, frozen=True, extra="forbid"):
@@ -68,7 +87,15 @@ class RunStopped(BaseModel, frozen=True, extra="forbid"):
 
 
 # One of these. A new kind of event has to be added here too.
-Event = RunStarted | ActionPlanned | ActionSettled | RunFinished | RunStopped
+Event = (
+    RunStarted
+    | ActionPlanned
+    | ActionSent
+    | ActionSettled
+    | ActionUnsure
+    | RunFinished
+    | RunStopped
+)
 
 # Looks at `type` first, to know which kind of event to make.
 _reader: TypeAdapter[Event] = TypeAdapter(Annotated[Event, Field(discriminator="type")])

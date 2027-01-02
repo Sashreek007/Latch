@@ -15,7 +15,9 @@ uv run latch start support "Where is order 1042?"
 uv run latch work          # press Ctrl-C halfway, then type it again
 ```
 
-`latch work` keeps looking for runs until you press Ctrl-C. Then it gives its run back, and another worker can carry on right away. If a worker crashes, that takes up to 30 seconds.
+`latch work` keeps looking for runs until you press Ctrl-C. Then it finishes the step it's in and gives its run back, so another worker can carry on right away. Press Ctrl-C again to stop at once. If a worker crashes, its run has to wait up to 30 seconds.
+
+Before Latch uses a tool, it saves that it's about to. So if a worker dies in the middle, the next one knows that the tool may have been used. A tool that only reads is simply used again. Any other tool could do harm the second time, so Latch doesn't use it again, and the run has to wait.
 
 If a run has an error, for example in a tool, the worker prints it and goes on with the other runs. It tries that run again after a minute. If Postgres goes away, the worker tries to connect again every second, and carries on when it's back.
 

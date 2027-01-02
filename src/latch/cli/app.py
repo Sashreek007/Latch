@@ -16,7 +16,9 @@ from psycopg.errors import UndefinedColumn, UndefinedTable
 
 from latch.core.events import (
     ActionPlanned,
+    ActionSent,
     ActionSettled,
+    ActionUnsure,
     Event,
     RunFinished,
     RunStarted,
@@ -24,9 +26,11 @@ from latch.core.events import (
 )
 from latch.store.clock import PostgresClock
 from latch.store.database import connect, connect_again
-from latch.store.migrate import migrate
+from latch.store.migrate import migrate, new_files
 from latch.store.runs import LEASE, history, overview, start
 from latch.worker.loop import Agent, work
+
+MIGRATE = "Latch's tables are missing or too old. Type `latch migrate` first."
 
 app = typer.Typer(no_args_is_help=True, add_completion=False)
 
@@ -83,23 +87,33 @@ def start_a_worker() -> None:
     """Start a worker. It does one step of a run, then one of the next, until Ctrl-C."""
 
     def saved(run_id: UUID, number: int, event: Event) -> None:
-        typer.echo(f"{str(run_id)[:8]}  {describe(number, event)}")
+        try:
+            typer.echo(f"{str(run_id)[:8]}  {describe(number, event)}")
+        except BrokenPipeError:  # nobody reads it any more, for example after `latch work | head`
+            os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+            raise SystemExit(1) from None  # it isn't the run's fault, so the worker stops
 
     def failed(run_id: UUID, error: Exception) -> None:
         problem = f"{type(error).__name__}: {error}"
-        typer.echo(f"{str(run_id)[:8]}  Trying again in a minute. {problem}", err=True)
+        typer.echo(f"{str(run_id)[:8]}  Looking at it again in a minute. {problem}", err=True)
+
+    def stopping() -> None:
+        typer.echo("\nFinishing this step first. Press Ctrl-C again to stop at once.", err=True)
 
     lease = read_lease()
     load_agents()  # stops here if they can't be loaded, because then no run would work
 
     async def command() -> None:
-        connection = await connect(lease)  # stops here if it's wrong from the start
+        async with await connect(lease) as connection:  # stops here if something is wrong already
+            if await new_files(connection):
+                fail(MIGRATE)
+        connection = await connect(lease)
         typer.echo(f"Worker {os.getpid()}. It looks for runs until you press Ctrl-C.")
         while True:
             try:
                 async with connection:
                     clock = PostgresClock(connection)
-                    return await work(connection, clock, lease, find_agent, saved, failed)
+                    return await work(connection, clock, lease, find_agent, saved, failed, stopping)
             except OperationalError as error:
                 reason = str(error).partition("\n")[0]
                 typer.echo(f"Lost Postgres, trying again every second. {reason}", err=True)
@@ -151,7 +165,7 @@ def run(command: Coroutine[Any, Any, None]) -> None:
     except OperationalError as error:
         fail(f"Can't use Postgres. Is it running?\n{error}")
     except (UndefinedTable, UndefinedColumn):
-        fail("Latch's tables are missing or too old. Type `latch migrate` first.")
+        fail(MIGRATE)
 
 
 def fail(message: str) -> NoReturn:
@@ -199,10 +213,14 @@ def describe(number: int, event: Event) -> str:
             text = f"{task!r}"
         case ActionPlanned(tool=tool, arguments=arguments):
             text = f"{tool} {arguments}"
+        case ActionSent():
+            text = ""
         case ActionSettled(outcome=outcome, result=result):
             text = f"{outcome}: {result!r}"
+        case ActionUnsure(reason=reason):
+            text = reason
         case RunFinished(answer=answer):
             text = f"{answer!r}"
         case RunStopped(reason=reason):
             text = reason
-    return f"{number:3}  {event.type:14}  {text}"
+    return f"{number:3}  {event.type:14}  {text}".rstrip()

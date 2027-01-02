@@ -1,0 +1,50 @@
+"""Keeps one row for each action, so that nobody has to read all events to find one."""
+
+from uuid import UUID
+
+from psycopg import AsyncConnection
+
+from latch.core.actions import ActionStatus, WrongMove, before
+from latch.core.events import (
+    ActionPlanned,
+    ActionSent,
+    ActionSettled,
+    ActionUnsure,
+    Event,
+    RunFinished,
+    RunStarted,
+    RunStopped,
+)
+
+
+async def update(connection: AsyncConnection, run_id: UUID, event: Event) -> None:
+    """Brings the event's action up to date. Has to be in the transaction that saves the event."""
+    match event:
+        case ActionPlanned(action_id=action_id, tool=tool):
+            await connection.execute(
+                "INSERT INTO actions (run_id, action_id, tool, status)"
+                " VALUES (%s, %s, %s, 'planned')",
+                [run_id, action_id, tool],
+            )
+        case ActionSent(action_id=action_id):
+            await move(connection, run_id, action_id, "sent")
+        case ActionSettled(action_id=action_id):
+            await move(connection, run_id, action_id, "settled")
+        case ActionUnsure(action_id=action_id):
+            await move(connection, run_id, action_id, "unsure")
+        case RunStarted() | RunFinished() | RunStopped():
+            pass
+
+
+async def move(
+    connection: AsyncConnection, run_id: UUID, action_id: str, status: ActionStatus
+) -> None:
+    """Raises WrongMove if the action can't go there from where it is now."""
+    allowed = before(status)
+    cursor = await connection.execute(
+        "UPDATE actions SET status = %s WHERE run_id = %s AND action_id = %s AND status = ANY(%s)",
+        [status, run_id, action_id, allowed],
+    )
+    if cursor.rowcount == 0:
+        places = " or ".join(allowed) or "nothing"
+        raise WrongMove(f"Action {action_id!r} can't be {status} now, only after {places}")

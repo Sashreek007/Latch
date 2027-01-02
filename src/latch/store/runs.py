@@ -7,6 +7,7 @@ from psycopg import AsyncConnection
 
 from latch.core.events import Event, RunStarted, from_json, to_json
 from latch.core.state import Status
+from latch.store import actions
 
 LEASE = timedelta(seconds=30)  # how long a worker borrows a run, if nobody says otherwise
 
@@ -30,9 +31,10 @@ async def start(connection: AsyncConnection, started: RunStarted, now: datetime)
 async def append(
     connection: AsyncConnection, run_id: UUID, ticket: int, event: Event, status: Status
 ) -> int:
-    """Saves the event and the run's new status, both or neither. Returns the event's number.
+    """Saves the event, its action and the run's new status, all or nothing.
 
-    Saves nothing and raises LostLease if another worker has the run.
+    Returns the event's number. Raises LostLease if another worker has the run, and WrongMove if
+    the action can't go there from where it is.
     """
     async with connection.transaction():
         # Anyone else who wants a number for this run waits here until we're done.
@@ -45,6 +47,7 @@ async def append(
         if row is None:
             raise LostLease(f"Ticket {ticket} for run {run_id} is too old")
         seq: int = row[0]
+        await actions.update(connection, run_id, event)
         await connection.execute(
             "INSERT INTO events (run_id, seq, data) VALUES (%s, %s, %s)",
             [run_id, seq, to_json(event)],

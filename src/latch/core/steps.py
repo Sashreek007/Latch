@@ -47,6 +47,14 @@ class Do:
     """Do the action that was planned."""
 
     action: ActionPlanned
+    unsure: bool  # an earlier try may have happened
+
+
+@dataclass(frozen=True)
+class Doubt:
+    """Save that nobody knows how this action ended."""
+
+    action_id: str
 
 
 @dataclass(frozen=True)
@@ -59,15 +67,18 @@ class Stop:
     reason: str
 
 
-def next_step(state: RunState) -> Plan | Do | Finish | Stop | None:
+def next_step(state: RunState) -> Plan | Do | Doubt | Finish | Stop | None:
     """None means that there's nothing left to do."""
     if state.status != "ready":
         return None
     if state.open_action is not None:
-        return Do(state.open_action)
+        if state.action_status == "sent":  # by a worker that never saved a result
+            return Doubt(state.open_action.action_id)
+        return Do(state.open_action, unsure=state.action_status == "unsure")
 
     plan = Plan(MODEL, {})
-    if state.last_tool == MODEL and state.last_result is not None:
+    answered = state.last_tool == MODEL and state.last_outcome == "happened"
+    if answered and state.last_result is not None:
         reply = _reader.validate_json(state.last_result)
         if isinstance(reply, Answer):
             return Finish(reply.text)
