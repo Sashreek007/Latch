@@ -1,6 +1,6 @@
 """Stands around every place where a worker saves or sends something, and causes trouble there."""
 
-from collections.abc import Collection, Generator
+from collections.abc import Awaitable, Callable, Collection, Generator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -19,18 +19,31 @@ class WorkerDied(BaseException):
     """A crash. It's not an Exception, so no `except Exception` can catch it and carry on."""
 
 
+async def nobody() -> None:
+    """There's no other worker."""
+
+
 @dataclass
 class Trouble:
-    """Where a worker dies. The places have numbers, in the order in which it passes them."""
+    """Where a worker dies or freezes. The places have numbers, in the order it passes them."""
 
     crashes: Collection[int] = ()
+    freeze: int | None = None
+    others_go_on: Callable[[], Awaitable[None]] = nobody  # what happens while it's frozen
+    frozen: bool = False
     places: list[str] = field(default_factory=list[str])  # the ones it has passed
 
     async def place(self, name: str) -> None:
+        if self.frozen:  # so this is another worker, and nothing bad happens to that one
+            return
         self.places.append(name)
         number = len(self.places)
         if number in self.crashes:
             raise WorkerDied(f"at place {number}, {name}")
+        if number == self.freeze:
+            self.frozen = True
+            await self.others_go_on()
+            self.frozen = False  # it wakes up, and doesn't know that time has passed
 
 
 @contextmanager
