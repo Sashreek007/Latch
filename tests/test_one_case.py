@@ -9,16 +9,23 @@ import pytest
 from psycopg import AsyncConnection
 from pydantic import ValidationError
 
-from crashlab.case import AMOUNT, QUESTION, Case, Play, Story, prepare
+from crashlab.case import AMOUNT, QUESTION, Play, Story, prepare
 from crashlab.clock import NOON, Time
-from crashlab.services import Fate, Service, Silence
+from crashlab.promises import broken
+from crashlab.recipe import KINDS, Case, Fate
+from crashlab.services import Service, Silence
 from crashlab.trouble import Trouble
-from latch.core.events import ActionSent, ActionSettled, ActionUnsure, RunFinished, RunWaiting
+from latch.core.events import (
+    ActionSent,
+    ActionSettled,
+    ActionUnsure,
+    PersonDecided,
+    RunFinished,
+    RunWaiting,
+)
 from latch.core.money import usd
 from latch.core.settle import Kind
 from tests.helpers import another
-
-KINDS: list[Kind] = ["read", "local", "keyed", "lookup", "blind"]
 
 
 @pytest.fixture
@@ -50,7 +57,7 @@ async def test_without_any_trouble(workers: tuple[AsyncConnection, ...], kind: K
     assert story.bill == [QUESTION, QUESTION]
 
 
-@pytest.mark.parametrize("fate", ["request lost", "reply lost", "late"])
+@pytest.mark.parametrize("fate", ["request-lost", "reply-lost", "late"])
 async def test_no_reply(workers: tuple[AsyncConnection, ...], fate: Fate) -> None:
     for kind in ("keyed", "lookup"):
         story = await play(Case(kind, fate), workers)
@@ -61,8 +68,12 @@ async def test_no_reply(workers: tuple[AsyncConnection, ...], fate: Fate) -> Non
         assert len(story.record) == 1
 
     story = await play(Case("blind", fate), workers)
-    assert isinstance(story.events[-1], RunWaiting)  # only a person can find out
-    assert len(story.record) == (fate != "request lost")
+    assert any(isinstance(event, RunWaiting) for event in story.events)
+    paid = fate != "request-lost"
+    found_out = PersonDecided(decision="happened" if paid else "did_not_happen", action_id="a2")
+    assert found_out in story.events  # only a person can do that
+    assert len(story.record) == paid
+    assert story.events[-1] == RunFinished(answer="Done")
 
 
 async def test_dies_while_sending(workers: tuple[AsyncConnection, ...]) -> None:
@@ -128,10 +139,43 @@ async def test_the_same_recipe_gives_the_same_story(workers: tuple[AsyncConnecti
     assert replace(one, tool=two.tool, record=two.record) == two
 
 
+async def approval(case: Case, workers: tuple[AsyncConnection, ...]) -> list[str]:
+    """What happened to the payment that needs a yes, in a few words."""
+    story = await play(case, workers)
+    assert story.events[-1] == RunFinished(answer="Done")
+    assert broken(story) == {}
+    return [
+        event.decision if isinstance(event, PersonDecided) else event.type
+        for event in story.events
+        if isinstance(event, RunWaiting | PersonDecided)
+        or (isinstance(event, ActionSent | ActionSettled) and event.action_id == "a2")
+    ]
+
+
+@pytest.mark.parametrize("kind", ["local", "keyed", "lookup", "blind"])
+async def test_a_person_says_yes(workers: tuple[AsyncConnection, ...], kind: Kind) -> None:
+    done = ["action_settled"] if kind == "local" else ["action_sent", "action_settled"]
+    waits = ["run_waiting", "approved"]
+    assert await approval(Case(kind, twist="asks"), workers) == [*waits, *done]
+    assert await approval(Case(kind, twist="changed"), workers) == [
+        *waits,
+        *("run_waiting", "refused", "action_settled"),  # $9 isn't what they said yes to
+    ]
+
+
+async def test_a_crash_can_use_up_the_money(workers: tuple[AsyncConnection, ...]) -> None:
+    asked = place(await play(Case("keyed", twist="tight"), workers), "before saving action_settled")
+    story = await play(Case("keyed", twist="tight", crashes=(asked,)), workers)
+    assert story.bill == 3 * [QUESTION]  # nobody has heard the first answer
+    more = PersonDecided(decision="go_on", budget="model", added=QUESTION)
+    assert [e for e in story.events if isinstance(e, PersonDecided)] == [more]
+    assert broken(story) == {}
+
+
 async def test_chance_is_the_same_each_time(workers: tuple[AsyncConnection, ...]) -> None:
     """The pauses between two tries have some chance in them."""
     next_numbers: list[float] = []
-    for fate in ("late", "late", "reply lost"):
+    for fate in ("late", "late", "reply-lost"):
         await play(Case("keyed", fate), workers)
         next_numbers.append(random.random())
     assert next_numbers[0] == next_numbers[1] != next_numbers[2]

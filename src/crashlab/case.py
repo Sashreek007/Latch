@@ -8,33 +8,28 @@ from uuid import UUID
 from psycopg import AsyncConnection
 
 from crashlab.clock import PretendClock, Time
-from crashlab.services import BilledModel, Fate, Payment, Service, tool_of_kind
+from crashlab.diary import Diary
+from crashlab.recipe import Case
+from crashlab.services import BilledModel, Payment, Service, tool_of_kind
 from crashlab.trouble import Trouble, WorkerDied, around_the_worker
-from latch.core.events import Event
-from latch.core.money import Money, usd
-from latch.core.settle import Kind
+from latch.cli.app import describe
+from latch.core.events import MODEL, Event
+from latch.core.money import NOTHING, Money, usd
+from latch.core.person import NoQuestion, answer, approve, can_answer, go_on, refuse
+from latch.core.state import RunState
 from latch.core.steps import Answer, UseTool
 from latch.models.scripted import ScriptedModel
 from latch.store.check import check
-from latch.store.runs import LEASE, history, start
+from latch.store.runs import LEASE, decide, history, start
 from latch.tools.tool import Tool
 from latch.worker.loop import Agent, take_a_turn
 
-AMOUNT = "8.00"
+AMOUNT, CHANGED = "8.00", "9.00"
 QUESTION = usd("0.10")  # what one question to the model costs
-BUDGETS = {"model": usd("2"), "payments": usd(AMOUNT)}  # enough to pay once
+PLENTY = {"model": usd("2"), "payments": usd("20")}
+TIGHT = {"model": usd("0.20"), "payments": usd(AMOUNT)}
 PATIENCE = 600  # pretend seconds without anything to do. Every pause is shorter.
 TURNS = 200  # far more than any case needs. With a bug, a run could go on forever.
-
-
-@dataclass(frozen=True)
-class Case:
-    """A recipe. The same one always gives the same story."""
-
-    kind: Kind
-    fate: Fate = "ok"
-    crashes: tuple[int, ...] = ()
-    freeze: int | None = None
 
 
 @dataclass(frozen=True)
@@ -50,6 +45,7 @@ class Story:
     record: Sequence[Payment]  # what the service really did
     bill: Sequence[Money]  # what the model really costs
     errors: Sequence[Exception]  # that Latch couldn't save
+    diary: Sequence[str]
 
 
 async def prepare(connection: AsyncConnection) -> None:
@@ -64,16 +60,20 @@ class Play:
         self.case = case
         self.first, self.second = first, second
         self.time = Time()
-        self.trouble = Trouble(case.crashes, case.freeze, self.others_go_on)
+        self.diary = Diary(self.time)
+        self.trouble = Trouble(case.crashes, case.freeze, self.others_go_on, diary=self.diary)
         self.service = Service(self.time, self.trouble, case.fate, knows_keys=case.kind == "keyed")
         script = [UseTool(tool="pay", arguments={"amount": AMOUNT}), Answer(text="Done")]
         self.model = BilledModel(ScriptedModel(script, most=QUESTION))
-        self.tool = tool_of_kind(case.kind, self.service)
-        self.agent = Agent("lab", self.model, [self.tool], BUDGETS)
+        asks = case.twist in ("asks", "changed")
+        self.tool = tool_of_kind(case.kind, self.service, ask_above=NOTHING if asks else None)
+        budgets = TIGHT if case.twist == "tight" else PLENTY
+        self.agent = Agent("lab", self.model, [self.tool], budgets)
         self.errors: list[Exception] = []
+        self.changed = False
 
     async def play(self) -> Story:
-        random.seed(repr(self.case))  # so that the pauses are the same each time
+        random.seed(str(self.case))  # so that the pauses are the same each time
         await self.first.execute("DELETE FROM lab_payments")
         self.run_id = await start(self.first, self.agent.new_run("Pay"), self.time.now)
         with around_the_worker(self.trouble):
@@ -86,9 +86,10 @@ class Play:
             events=await history(self.first, self.run_id),
             tickets=await self.tickets(),
             differences=await check(self.first, self.run_id),
-            record=await self.record(),
+            record=await self.record(self.first),
             bill=self.model.bill,
             errors=self.errors,
+            diary=self.diary.lines,
         )
 
     async def tickets(self) -> list[int | None]:
@@ -97,11 +98,11 @@ class Play:
         )
         return [ticket for (ticket,) in await cursor.fetchall()]
 
-    async def record(self) -> list[Payment]:
+    async def record(self, connection: AsyncConnection) -> list[Payment]:
         """A local tool has no service. What it did is in the lab's own table."""
         if self.case.kind != "local":
             return self.service.record()
-        cursor = await self.first.execute("SELECT amount FROM lab_payments")
+        cursor = await connection.execute("SELECT amount FROM lab_payments")
         return [Payment(None, amount, self.time.now) for (amount,) in await cursor.fetchall()]
 
     async def others_go_on(self) -> None:
@@ -111,7 +112,10 @@ class Play:
         self.clock.frozen = False
 
     async def work(self, connection: AsyncConnection) -> None:
-        """Works until there's nothing left to do. If the worker dies, a new one starts."""
+        """Works until there's nothing left to do. If the worker dies, a new one starts.
+
+        And if the run waits for a person, somebody helps.
+        """
         idle = 0
         for _ in range(TURNS):
             clock = PretendClock(self.time)
@@ -124,21 +128,57 @@ class Play:
                 )
             except* WorkerDied:
                 pass
-            if busy:
+            status = await self.status(connection)
+            if busy or (status == "waiting" and await self.ask_a_person(connection)):
                 idle = 0
-            elif await self.is_ready(connection) and idle < PATIENCE:
+            elif status == "ready" and idle < PATIENCE:
                 idle += 5
                 self.time.pass_by(5)
             else:
                 return
 
-    async def is_ready(self, connection: AsyncConnection) -> bool:
-        """False if the run is over, or waits for a person."""
+    async def status(self, connection: AsyncConnection) -> str:
         cursor = await connection.execute("SELECT status FROM runs WHERE id = %s", [self.run_id])
-        return await cursor.fetchone() == ("ready",)
+        [[status]] = await cursor.fetchall()
+        return status
+
+    async def ask_a_person(self, connection: AsyncConnection) -> bool:
+        """Somebody helps the run, if they can."""
+        self.time.pass_by(60)  # nobody answers at once. So a late request has arrived by now.
+        paid = bool(await self.record(connection))
+        try:
+            saved = await decide(
+                connection, self.run_id, self.time.now, lambda state: help_out(state, paid)
+            )
+        except NoQuestion:
+            return False
+        for number, event in saved:
+            self.diary.write(f"a person: {describe(number, event).strip()}")
+        if self.case.twist == "changed" and not self.changed:
+            self.changed = True
+            await connection.execute(
+                "UPDATE events SET data = jsonb_set(data, '{arguments,amount}', to_jsonb(%s::text))"
+                " WHERE run_id = %s AND type = 'action_planned' AND data ->> 'tool' = 'pay'",
+                [CHANGED, self.run_id],
+            )
+            self.diary.write(f"SOMEBODY CHANGES THE AMOUNT TO ${CHANGED}")
+        return True
 
     def saved(self, run_id: UUID, number: int, event: Event) -> None:
         pass
 
     def failed(self, run_id: UUID, error: Exception) -> None:
         self.errors.append(error)
+
+
+def help_out(state: RunState, paid: bool) -> list[Event]:
+    """What a careful person decides. They've looked into the service's record before."""
+    action = state.open_action
+    if action is not None and state.approve is not None:
+        wanted = action.arguments == {"amount": AMOUNT}
+        return (approve if wanted else refuse)(state, action.action_id)
+    if action is not None and can_answer(state):
+        return answer(state, action.action_id, happened=paid)
+    if state.empty is not None and state.empty.name == MODEL:
+        return go_on(state, QUESTION)
+    raise NoQuestion("This shouldn't happen in the lab. So nobody helps, and the run stays there.")

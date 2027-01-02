@@ -22,10 +22,10 @@ def no_silent_repeats(story: Story) -> Iterator[str]:
 
 
 def no_silent_losses(story: Story) -> Iterator[str]:
-    """Each run ends or waits for a person, and the log is right about what happened."""
+    """Each run comes to an end, and the log is right about what happened."""
     state = fold(story.events)
-    if state.status == "ready":
-        yield "The run never came to an end"
+    if state.status != "done":  # in the lab there's a person, and they help every run that waits
+        yield f"The run never came to an end, it's {state.status}"
     for error in story.errors:
         yield f"Latch couldn't save what went wrong: {error!r}"
     if story.case.kind == "read":  # the service only writes down payments
