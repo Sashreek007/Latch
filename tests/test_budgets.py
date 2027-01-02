@@ -1,5 +1,6 @@
 """The tables for money."""
 
+import asyncio
 from uuid import UUID, uuid4
 
 import pytest
@@ -8,8 +9,9 @@ from psycopg.errors import CheckViolation, ForeignKeyViolation, UniqueViolation
 
 from latch.core.events import ActionPlanned, RunStarted
 from latch.core.money import Money, usd
+from latch.store.budgets import NotEnough, hold
 from latch.store.runs import append, history, start
-from tests.helpers import NOON
+from tests.helpers import NOON, another
 
 
 def started(**budgets: str) -> RunStarted:
@@ -66,7 +68,7 @@ async def test_no_amount_is_ever_below_zero(database: AsyncConnection, column: s
         await database.execute(f"UPDATE budgets SET {column} = -1".encode())
 
 
-async def hold(
+async def add_hold(
     database: AsyncConnection, run_id: UUID, action_id: str = "a1", number: int = 1, amount: int = 5
 ) -> None:
     await database.execute(
@@ -80,13 +82,93 @@ async def test_a_hold_belongs_to_one_try_of_an_action(database: AsyncConnection)
     run_id = await start(database, started(refunds="20"), NOON)
     planned = ActionPlanned(action_id="a1", tool="refund", arguments={})
     await append(database, run_id, 0, planned, "ready")
-    await hold(database, run_id)
-    await hold(database, run_id, number=2)
+    await add_hold(database, run_id)
+    await add_hold(database, run_id, number=2)
 
     with pytest.raises(UniqueViolation):
-        await hold(database, run_id)
+        await add_hold(database, run_id)
     with pytest.raises(CheckViolation):
-        await hold(database, run_id, number=3, amount=-5)
+        await add_hold(database, run_id, number=3, amount=-5)
     for wrong_run, wrong_action in ((run_id, "a2"), (uuid4(), "a1")):
         with pytest.raises(ForeignKeyViolation):
-            await hold(database, wrong_run, wrong_action)
+            await add_hold(database, wrong_run, wrong_action)
+
+
+async def planned_run(database: AsyncConnection, **budgets: str) -> UUID:
+    run_id = await start(database, started(**budgets), NOON)
+    planned = ActionPlanned(action_id="a1", tool="refund", arguments={})
+    await append(database, run_id, 0, planned, "ready")
+    return run_id
+
+
+async def share(
+    database: AsyncConnection, name: str, most: str, held: str = "0", spent: str = "0"
+) -> None:
+    await database.execute(
+        "INSERT INTO budgets (name, most, held, spent) VALUES (%s, %s, %s, %s)",
+        [name, usd(most), usd(held), usd(spent)],
+    )
+
+
+async def held(database: AsyncConnection) -> list[tuple[UUID | None, str, int]]:
+    """How much is set aside in each budget."""
+    cursor = await database.execute("SELECT run_id, name, held FROM budgets ORDER BY id")
+    return await cursor.fetchall()
+
+
+async def test_ten_runs_want_the_last_20_dollars(database: AsyncConnection) -> None:
+    await share(database, "refunds", "100", held="30", spent="50")
+    runs = [await planned_run(database) for _ in range(10)]
+    everyone = asyncio.Barrier(10)
+
+    async def ask(run_id: UUID) -> bool:
+        async with await another(database) as mine, mine.transaction():
+            await everyone.wait()  # so that they all ask at the same moment
+            try:
+                await hold(mine, run_id, "a1", "refunds", usd("20"))
+            except NotEnough:
+                return False
+            return True
+
+    got_it = await asyncio.gather(*(ask(run_id) for run_id in runs))
+
+    assert got_it.count(True) == 1
+    assert await held(database) == [(None, "refunds", usd("50"))]
+    cursor = await database.execute("SELECT run_id, amount FROM holds")
+    assert await cursor.fetchall() == [(runs[got_it.index(True)], usd("20"))]
+
+
+async def test_every_cent_can_be_used_but_no_more(database: AsyncConnection) -> None:
+    run_id = await planned_run(database, refunds="20")
+    with pytest.raises(NotEnough, match=r"refunds has less than \$20.000001 left"):
+        await hold(database, run_id, "a1", "refunds", Money(usd("20") + 1))
+    assert await held(database) == [(run_id, "refunds", 0)]
+
+    await hold(database, run_id, "a1", "refunds", usd("19.99"))
+    await hold(database, run_id, "a1", "refunds", usd("0.01"))
+    with pytest.raises(NotEnough):
+        await hold(database, run_id, "a1", "refunds", Money(1))
+
+    cursor = await database.execute("SELECT try, amount, status FROM holds ORDER BY try")
+    assert await cursor.fetchall() == [(1, usd("19.99"), "held"), (2, usd("0.01"), "held")]
+
+
+async def test_takes_the_money_from_the_right_budget(database: AsyncConnection) -> None:
+    await share(database, "refunds", "1000")
+    await share(database, "parcels", "1000")
+    other = await planned_run(database, refunds="1000")
+    mine = await planned_run(database, model="1000", refunds="1000")
+
+    await hold(database, mine, "a1", "refunds", usd("7"))  # its own comes first
+    await hold(database, mine, "a1", "parcels", usd("5"))  # there's only a shared one
+    await hold(database, other, "a1", "parcels", usd("4"))
+
+    assert await held(database) == [
+        (None, "refunds", 0),
+        (None, "parcels", usd("9")),
+        (other, "refunds", 0),
+        (mine, "model", 0),
+        (mine, "refunds", usd("7")),
+    ]
+    with pytest.raises(LookupError, match="This run has no budget 'model'"):
+        await hold(database, other, "a1", "model", Money(0))
