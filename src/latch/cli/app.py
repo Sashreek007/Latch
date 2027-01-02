@@ -29,9 +29,10 @@ from latch.core.events import (
     RunWaiting,
     TryFailed,
 )
-from latch.core.money import in_dollars
+from latch.core.money import in_dollars, usd
 from latch.core.person import NoQuestion, answer, can_answer, can_go_on, go_on
 from latch.core.state import RunState, fold
+from latch.store import budgets
 from latch.store.clock import PostgresClock
 from latch.store.database import connect, connect_again
 from latch.store.migrate import migrate, new_files
@@ -81,12 +82,12 @@ def start_a_run(agent: str, task: str) -> None:
 
     async def command() -> None:
         try:
-            budgets = dict(find_agent(agent).budgets)
+            limits = dict(find_agent(agent).budgets)
         except LookupError as error:
             fail(str(error))
         async with await connect() as connection:
             now = await PostgresClock(connection).now()
-            started = RunStarted(agent=agent, task=task, budgets=budgets)
+            started = RunStarted(agent=agent, task=task, budgets=limits)
             typer.echo(await start(connection, started, now))
 
     run(command())
@@ -150,6 +151,48 @@ def list_runs() -> None:
         typer.echo(f"{done} of {len(runs)} done")
 
     run(command())
+
+
+@app.command("budget")
+def share_a_budget(name: str, dollars: str) -> None:
+    """Set a limit for all runs together, for example: latch budget refunds 1000"""
+    try:
+        most = usd(dollars)
+    except ValueError as error:
+        fail(str(error))
+
+    async def command() -> None:
+        async with await connect() as connection:
+            await budgets.share(connection, name, most)
+            shared = await budgets.overview(connection, None)
+        print_budgets([budget for budget in shared if budget.name == name])
+
+    run(command())
+
+
+@app.command("budgets")
+def list_budgets(run_id: Annotated[UUID | None, typer.Argument()] = None) -> None:
+    """List the budgets that all runs share. With a run's id, also the run's own."""
+
+    async def command() -> None:
+        async with await connect() as connection:
+            if run_id is not None:
+                try:
+                    await history(connection, run_id)
+                except LookupError as error:  # a wrong id shouldn't look like a run without limits
+                    fail(str(error))
+            print_budgets(await budgets.overview(connection, run_id))
+
+    run(command())
+
+
+def print_budgets(found: Sequence[budgets.Budget]) -> None:
+    for each in found:
+        spent, held, most = (in_dollars(money) for money in (each.spent, each.held, each.most))
+        whose = "all runs" if each.shared else "this run"
+        typer.echo(f"{each.name:12}  {whose}  ${spent} spent and ${held} held, of ${most}")
+    if not found:
+        typer.echo("No budgets")
 
 
 @app.command("waiting")

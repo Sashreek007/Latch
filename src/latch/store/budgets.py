@@ -1,6 +1,7 @@
 """Keeps track of the money: how much may be spent, and how much is set aside or gone."""
 
 from collections.abc import Mapping
+from dataclasses import dataclass
 from uuid import UUID
 
 from psycopg import AsyncConnection
@@ -20,37 +21,71 @@ async def create(connection: AsyncConnection, run_id: UUID, budgets: Mapping[str
         )
 
 
+async def share(connection: AsyncConnection, name: str, most: Money) -> None:
+    """Sets a limit for all runs together. What they've spent from it still counts."""
+    await connection.execute(
+        "INSERT INTO budgets (name, most) VALUES (%s, %s)"
+        " ON CONFLICT (run_id, name) DO UPDATE SET most = excluded.most",
+        [name, most],
+    )
+
+
+@dataclass(frozen=True)
+class Budget:
+    name: str
+    shared: bool
+    most: Money
+    held: Money
+    spent: Money
+
+
+async def overview(connection: AsyncConnection, run_id: UUID | None) -> list[Budget]:
+    """The budgets that a run has to keep to, or without a run, the ones that all runs share."""
+    cursor = await connection.execute(
+        "SELECT name, run_id IS NULL, most, held, spent FROM budgets"
+        " WHERE run_id = %s OR run_id IS NULL ORDER BY name, run_id",
+        [run_id],
+    )
+    return [Budget(*row) for row in await cursor.fetchall()]
+
+
 async def hold(
     connection: AsyncConnection, run_id: UUID, action_id: str, name: str, amount: Money
 ) -> None:
     """Sets money aside for one try of an action, or raises NotEnough.
 
-    Has to be in the transaction that saves the event.
+    The run can have a budget with this name, and all runs can share one. If there are both, both
+    need to have enough. Has to be in the transaction that saves the event.
     """
     cursor = await connection.execute(
-        "SELECT id FROM budgets WHERE name = %s AND (run_id = %s OR run_id IS NULL)"
-        " ORDER BY run_id NULLS LAST LIMIT 1",  # the run's own budget comes before a shared one
+        "SELECT id, run_id IS NULL FROM budgets WHERE name = %s AND (run_id = %s OR run_id IS NULL)"
+        " ORDER BY run_id",  # the shared one comes last, so others wait for it as short as possible
         [name, run_id],
     )
-    row = await cursor.fetchone()
-    if row is None:
-        raise LookupError(f"This run has no budget {name!r}")
-    budget_id: int = row[0]
-
-    # Look and take in one command. In between, another run could take the same money.
+    budgets = await cursor.fetchall()
+    if not budgets:
+        raise LookupError(f"This run has no budget {name!r}, and there's no shared one")
     cursor = await connection.execute(
-        "UPDATE budgets SET held = held + %(amount)s"
-        " WHERE id = %(id)s AND spent + held + %(amount)s <= most",
-        {"amount": amount, "id": budget_id},
+        "SELECT coalesce(max(try), 0) + 1 FROM holds WHERE run_id = %s AND action_id = %s",
+        [run_id, action_id],
     )
-    if cursor.rowcount == 0:
-        raise NotEnough(f"{name} has less than ${in_dollars(amount)} left")
-    await connection.execute(
-        "INSERT INTO holds (run_id, action_id, try, budget_id, amount, status)"
-        " SELECT %(run)s, %(action)s, count(*) + 1, %(budget)s, %(amount)s, 'held'"
-        " FROM holds WHERE run_id = %(run)s AND action_id = %(action)s",
-        {"run": run_id, "action": action_id, "budget": budget_id, "amount": amount},
-    )
+    [(number,)] = await cursor.fetchall()
+
+    for budget_id, shared in budgets:
+        # Look and take in one command. In between, another run could take the same money.
+        cursor = await connection.execute(
+            "UPDATE budgets SET held = held + %(amount)s"
+            " WHERE id = %(id)s AND spent + held + %(amount)s <= most",
+            {"amount": amount, "id": budget_id},
+        )
+        if cursor.rowcount == 0:
+            whose = "The budget that all runs share for" if shared else "This run's budget for"
+            raise NotEnough(f"{whose} {name} has less than ${in_dollars(amount)} left")
+        await connection.execute(
+            "INSERT INTO holds (run_id, action_id, try, budget_id, amount, status)"
+            " VALUES (%s, %s, %s, %s, %s, 'held')",
+            [run_id, action_id, number, budget_id, amount],
+        )
 
 
 async def settle(

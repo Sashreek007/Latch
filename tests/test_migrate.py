@@ -103,11 +103,9 @@ def test_the_command(connection: AsyncConnection, monkeypatch: pytest.MonkeyPatc
     first = CliRunner().invoke(app, ["migrate"])
     second = CliRunner().invoke(app, ["migrate"])
 
-    assert (
-        first.output
-        == "Ran 001_runs_and_events.sql\nRan 002_leases.sql\nRan 003_tickets.sql\n"
-        + "Ran 004_actions.sql\nRan 005_budgets.sql\n"
-    )
+    names = sorted(file.name for file in FILES.glob("*.sql"))
+    assert names[0] == "001_runs_and_events.sql"
+    assert first.output.splitlines() == [f"Ran {name}" for name in names]
     assert second.output == "Nothing to do. The tables are up to date.\n"
 
 

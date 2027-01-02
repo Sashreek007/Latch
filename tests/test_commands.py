@@ -27,6 +27,7 @@ from latch.core.events import (
 )
 from latch.core.money import usd
 from latch.core.state import apply, fold
+from latch.store.budgets import share
 from latch.store.clock import PostgresClock
 from latch.store.database import LOCAL
 from latch.store.runs import append, history, overview, start
@@ -101,6 +102,43 @@ async def test_show_says_how_much_is_held_and_spent(database: AsyncConnection) -
         "  3  action_sent     holds $8.50 of refunds",
         "  4  action_settled  happened: 'Ok' for $8.00",
     ]
+
+
+def test_sets_and_shows_the_shared_budgets(database: AsyncConnection) -> None:
+    assert latch("budgets").output == "No budgets\n"
+
+    parcels = "parcels       all runs  $0.00 spent and $0.00 held, of $50.00\n"
+    refunds = "refunds       all runs  $0.00 spent and $0.00 held, of $1000.50\n"
+    assert latch("budget", "parcels", "50").output == parcels
+    assert latch("budget", "refunds", "10").output == refunds.replace("1000.50", "10.00")
+    assert latch("budget", "refunds", "1000.50").output == refunds  # that one is changed
+    assert latch("budgets").output == parcels + refunds
+
+
+@pytest.mark.parametrize("dollars", ["lots", "-5", "0.001"])
+def test_a_budget_is_an_amount_in_dollars(database: AsyncConnection, dollars: str) -> None:
+    result = latch("budget", "refunds", "--", dollars)
+    assert (result.exit_code, result.stderr) == (1, 'Write dollars like "8.50"\n')
+    assert latch("budgets").output == "No budgets\n"
+
+
+async def test_shows_what_a_run_may_spend(database: AsyncConnection) -> None:
+    now = await PostgresClock(database).now()
+    started = RunStarted(agent="support", task=TASK, budgets={"refunds": usd("300")})
+    run_id = await start(database, started, now)
+    await start(database, started, now)
+    sent = ActionSent(action_id="a1", hold=Hold(budget="refunds", amount=usd("8.5")))
+    for event in (ActionPlanned(action_id="a1", tool="refund", arguments={}), sent):
+        await append(database, run_id, 0, event, "ready")
+    await share(database, "parcels", usd("50"))
+
+    shown = await asyncio.to_thread(latch, "budgets", str(run_id))
+    assert shown.output.splitlines() == [
+        "parcels       all runs  $0.00 spent and $0.00 held, of $50.00",
+        "refunds       this run  $0.00 spent and $8.50 held, of $300.00",
+    ]
+    nobody = await asyncio.to_thread(latch, "budgets", str(UUID(int=1)))
+    assert (nobody.exit_code, nobody.stderr) == (1, f"There is no run {UUID(int=1)}\n")
 
 
 def test_runs_lists_every_run() -> None:
