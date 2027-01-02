@@ -1464,7 +1464,7 @@ DBOS,the reply got lost,refund,3461,1,False
 DBOS,the reply got lost,parcel,3462,1,False
 DBOS,the reply got lost,email,3463,2,False
 DBOS,the request is late,refund,3464,1,False
-DBOS,the request is late,parcel,3465,1,False
+DBOS,the request is late,parcel,3465,2,False
 DBOS,the request is late,email,3466,2,False
 Latch,the request got lost,refund,3467,1,False
 Latch,the request got lost,parcel,3468,1,False

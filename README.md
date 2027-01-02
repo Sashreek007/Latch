@@ -19,10 +19,10 @@ An agent refunds $8, ships a new mug or writes an email. Its worker sends the re
 | the reply got lost | parcel | **twice** | once | once | once |
 | the reply got lost | email | **twice** | **twice** | **twice** | once, and it asks a person |
 | the request is late | refund | **twice** | once | once | once |
-| the request is late | parcel | **twice** | **twice** | once in 1, **twice in 99** | once |
+| the request is late | parcel | **twice** | **twice** | **twice** | once |
 | the request is late | email | **twice** | **twice** | **twice** | once, and it asks a person |
 
-That's 100 runs for each box, so 3,600 crashes, with LangGraph 1.3.6 and DBOS 3.9.0 on 2027-01-02. In one of them, DBOS started again so slowly that the late parcel had already arrived, so it found it. Every single run is in [`compare/results.csv`](compare/results.csv), and the code for each version is one short file in [`compare/`](compare). They follow the documentation of each project, including keys and looking first. If you see a mistake in one, please tell me.
+That's 100 runs for each box, so 3,600 crashes, with Latch 1.0.0, LangGraph 1.3.6 and DBOS 3.9.0 on 2027-01-02. A late request takes 6 seconds here, and everyone starts again at once. An engine that looks for the parcel only after it has arrived gets it right too. Every single run is in [`compare/results.csv`](compare/results.csv), and the code for each version is one short file in [`compare/`](compare). They follow the documentation of each project, including keys and looking first. If you see a mistake in one, please tell me.
 
 - **If a service takes a key, all three engines are equally good.** Then you don't need Latch for that.
 - **The difference is what has no key.** LangGraph and DBOS run an interrupted step again, and [both](https://docs.langchain.com/oss/python/langgraph/fault-tolerance#retry-boundaries-and-idempotency) [say so](https://docs.dbos.dev/architecture) in their documentation. Latch has saved that it was sent, so it waits, looks, or asks a person.
