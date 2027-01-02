@@ -346,8 +346,19 @@ async def test_lets_a_run_go_on(browser: httpx.AsyncClient, database: AsyncConne
     run = (await decide(browser, run_id, decision="go_on")).json()
     assert (run["where"]["place"], run["question"]) == ("ready", None)
 
-    no_money = await decide(browser, run_id, decision="go_on")
-    assert no_money.status_code == 409
+    again = await decide(browser, run_id, decision="go_on")
+    assert again.status_code == 409
+    assert again.json()["detail"].startswith("this computer was faster: go_on. This run")
+
+
+async def test_nobody_was_faster(browser: httpx.AsyncClient, database: AsyncConnection) -> None:
+    problem = "This run doesn't wait for a yes. It's"
+    ready = await told(database, "Where is it?")
+    answer = await decide(browser, ready, decision="refuse", action_id="a1")
+    assert answer.json() == {"detail": f"{problem} ready."}
+    other = await told(database, "Where is it?", RunWaiting(reason="Help"))
+    answer = await decide(browser, other, decision="refuse", action_id="a1")
+    assert answer.json() == {"detail": f"{problem} waiting."}
 
 
 async def test_adds_money(browser: httpx.AsyncClient, database: AsyncConnection) -> None:
@@ -396,7 +407,7 @@ async def test_cancels_a_run(browser: httpx.AsyncClient, database: AsyncConnecti
 
     again = await browser.post(f"/runs/{run_id}/cancel")
     assert again.status_code == 409
-    assert "It's too late to cancel this run" in again.json()["detail"]
+    assert again.json() == {"detail": "It's too late to cancel this run. It's cancelled."}
     assert (await browser.post(f"/runs/{uuid4()}/cancel")).status_code == 404
 
 

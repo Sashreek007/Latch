@@ -45,13 +45,13 @@ async def whereabouts(
 
 
 async def saved_events(
-    connection: AsyncConnection, run_ids: Sequence[UUID], after: int = 0
+    connection: AsyncConnection, run_ids: Sequence[UUID]
 ) -> dict[UUID, list[SavedEvent]]:
-    """The events of each run with a higher number than `after`, in order."""
+    """Everything that happened in each of these runs, in order."""
     cursor = await connection.execute(
         "SELECT run_id, seq, at, worker, ticket, data::text FROM events"
-        " WHERE run_id = ANY(%s) AND seq > %s ORDER BY run_id, seq",
-        [run_ids, after],
+        " WHERE run_id = ANY(%s) ORDER BY run_id, seq",
+        [run_ids],
     )
     events: dict[UUID, list[SavedEvent]] = {run_id: [] for run_id in run_ids}
     for run_id, seq, at, worker, ticket, data in await cursor.fetchall():

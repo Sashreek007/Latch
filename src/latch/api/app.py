@@ -6,6 +6,7 @@ It calls the same functions as the command line, so there's no second set of rul
 from collections import Counter
 from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from functools import partial
+from itertools import pairwise
 from typing import Annotated
 from uuid import UUID
 
@@ -178,7 +179,11 @@ async def help_a_run(connection: Connection, run_id: UUID, decision: Decision) -
             case GoOn():
                 return go_on(state, decision.add)
 
-    return await save(connection, run_id, choose)
+    try:
+        return await save(connection, run_id, choose)
+    except NoQuestion as error:
+        events = (await reading.saved_events(connection, [run_id]))[run_id]
+        raise NoQuestion(f"{who_was_faster(events)}{error}") from None
 
 
 @api.post("/runs/{run_id}/cancel")
@@ -263,15 +268,15 @@ async def save(
 ) -> Run:
     """Saves what a person has decided, and sends back how the run looks now."""
     now = await PostgresClock(connection).now()
-    try:
-        await decide(connection, run_id, now, choose, by="this computer")
-    except NoQuestion as error:
-        events = (await reading.saved_events(connection, [run_id]))[run_id]
-        said = [each for each in events if isinstance(each.event, PersonDecided)]
-        if not said or isinstance(events[-1].event, RunWaiting | RunStopped):
-            raise
-        last = said[-1].event
-        assert isinstance(last, PersonDecided)
-        who = last.by or "Somebody"
-        raise NoQuestion(f"{who} was faster: {last.decision}. {error}") from None
+    await decide(connection, run_id, now, choose, by="this computer")
     return await look_at(connection, run_id)
+
+
+def who_was_faster(events: Sequence[SavedEvent]) -> str:
+    """Who has answered the run's last question, as a sentence. Empty if nobody has."""
+    for asked, said in reversed(list(pairwise(events))):
+        if isinstance(asked.event, RunWaiting | RunStopped):
+            if isinstance(said.event, PersonDecided):
+                return f"{said.event.by or 'Somebody'} was faster: {said.event.decision}. "
+            break
+    return ""
