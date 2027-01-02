@@ -167,8 +167,8 @@ def test_runs_lists_every_run() -> None:
     second = latch("start", "support", TASK).output.strip()
 
     assert latch("runs").output.splitlines() == [
-        f"{first}  support       done      at event 11",
-        f"{second}  support       ready     at event 1",
+        f"{first}  support       done       at event 11",
+        f"{second}  support       ready      at event 1",
         "1 of 2 done",
     ]
 
@@ -180,7 +180,7 @@ async def test_shows_why_a_run_was_stopped(database: AsyncConnection) -> None:
     await append(database, run_id, 0, stopped, "stopped")
 
     runs = (await asyncio.to_thread(latch, "runs")).output
-    assert runs.splitlines() == [f"{run_id}  support       stopped   at event 2", "0 of 1 done"]
+    assert runs.splitlines() == [f"{run_id}  support       stopped    at event 2", "0 of 1 done"]
     shown = (await asyncio.to_thread(latch, "show", str(run_id))).output
     assert shown.splitlines()[1:] == ["  2  run_stopped     It wasn't finished after 50 steps"]
 
