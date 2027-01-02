@@ -27,9 +27,9 @@ uv run latch start notes "The handle of order 1042 is broken"
 uv run latch work
 ```
 
-If a run has an error, for example in a tool, the worker saves it and goes on with the other runs. It tries that run again after about 1, 2, 4 and 8 seconds. If the fifth try fails too, the run has to wait for a person. `latch runs` lists it as waiting, and `latch show` says why. If Postgres goes away, the worker tries to connect again every second, and carries on when it's back.
+If a run has an error, for example in a tool, the worker saves it and goes on with the other runs. It tries that run again after about 1, 2, 4 and 8 seconds. If the fifth try fails too, the run has to wait for a person. `latch waiting` lists all runs that need a person, and says why. If Postgres goes away, the worker tries to connect again every second, and carries on when it's back.
 
-A run that isn't finished after 50 steps is probably going in circles, so Latch stops it. `latch runs` lists it as stopped, and `latch show` says why.
+A run that isn't finished after 50 steps is probably going in circles, so Latch stops it. It's in the list of `latch waiting` too.
 
 `uv run latch runs` lists all runs and where each one is. `uv run latch show` and a run's id prints everything that happened in it.
 

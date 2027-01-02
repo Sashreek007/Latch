@@ -26,12 +26,14 @@ from latch.core.events import (
     RunWaiting,
     TryFailed,
 )
+from latch.core.state import fold
 from latch.store.clock import PostgresClock
 from latch.store.database import connect, connect_again
 from latch.store.migrate import migrate, new_files
 from latch.store.runs import LEASE, history, overview, start
 from latch.worker.loop import Agent, work
 
+STUCK = ("waiting", "stopped")  # these runs need a person
 MIGRATE = "Latch's tables are missing or too old. Type `latch migrate` first."
 
 app = typer.Typer(no_args_is_help=True, add_completion=False)
@@ -144,6 +146,27 @@ def list_runs() -> None:
     run(command())
 
 
+@app.command("waiting")
+def list_runs_that_need_a_person() -> None:
+    """List the runs that can't go on without a person, and why."""
+
+    async def command() -> None:
+        async with await connect() as connection:
+            runs = await overview(connection, await PostgresClock(connection).now())
+            stuck = [(run_id, agent) for run_id, agent, _, place in runs if place in STUCK]
+            for run_id, agent in stuck:
+                events = await history(connection, run_id)
+                last = events[-1]
+                assert isinstance(last, RunWaiting | RunStopped)
+                typer.echo(f"{run_id}  {agent:12}  {last.reason}")
+                action = fold(events).open_action
+                if action is not None:
+                    typer.echo(f"  {action.tool} {action.arguments}")
+        typer.echo(f"{len(stuck)} of {len(runs)} need a person")
+
+    run(command())
+
+
 @app.command("show")
 def show_a_run(run_id: UUID) -> None:
     """Print everything that happened in a run."""
@@ -219,10 +242,10 @@ def describe(number: int, event: Event) -> str:
             text = ""
         case ActionSettled(outcome=outcome, result=result):
             text = f"{outcome}: {result!r}"
-        case ActionUnsure(reason=reason) | TryFailed(reason=reason) | RunWaiting(reason=reason):
+        case ActionUnsure(reason=reason) | TryFailed(reason=reason):
+            text = reason
+        case RunWaiting(reason=reason) | RunStopped(reason=reason):
             text = reason
         case RunFinished(answer=answer):
             text = f"{answer!r}"
-        case RunStopped(reason=reason):
-            text = reason
     return f"{number:3}  {event.type:14}  {text}".rstrip()

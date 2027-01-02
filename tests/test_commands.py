@@ -5,7 +5,7 @@ import sys
 from datetime import timedelta
 from pathlib import Path
 from typing import LiteralString
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 from psycopg import AsyncConnection
@@ -17,9 +17,13 @@ from latch.core.events import (
     ActionPlanned,
     ActionSent,
     ActionUnsure,
+    Event,
+    RunFinished,
     RunStarted,
     RunStopped,
+    RunWaiting,
 )
+from latch.core.state import apply, fold
 from latch.store.clock import PostgresClock
 from latch.store.database import LOCAL
 from latch.store.runs import append, overview, start
@@ -89,6 +93,42 @@ async def test_shows_why_a_run_was_stopped(database: AsyncConnection) -> None:
     assert runs.splitlines() == [f"{run_id}  support       stopped   at event 2", "0 of 1 done"]
     shown = (await asyncio.to_thread(latch, "show", str(run_id))).output
     assert shown.splitlines()[1:] == ["  2  run_stopped     It wasn't finished after 50 steps"]
+
+
+async def add_run(database: AsyncConnection, *events: Event, agent: str = "support") -> UUID:
+    """A run that already has these events. Nobody has it."""
+    now = await PostgresClock(database).now()
+    run_id = await start(database, RunStarted(agent=agent, task=TASK), now)
+    state = fold([RunStarted(agent=agent, task=TASK)])
+    for event in events:
+        state = apply(state, event)
+        await append(database, run_id, 0, event, state.status)
+    return run_id
+
+
+EMAIL: list[Event] = [
+    ActionPlanned(action_id="a1", tool="send_email", arguments={"order": 1042}),
+    ActionSent(action_id="a1"),
+    ActionUnsure(action_id="a1", reason="ReadTimeout('')"),
+]
+NOBODY_KNOWS = RunWaiting(reason="Nobody knows if send_email happened")
+CIRCLES = RunStopped(reason="It wasn't finished after 50 steps")
+
+
+async def test_waiting_lists_the_runs_that_need_a_person(database: AsyncConnection) -> None:
+    assert (await asyncio.to_thread(latch, "waiting")).output == "0 of 0 need a person\n"
+
+    stopped = await add_run(database, CIRCLES, agent="circles")
+    await add_run(database, *EMAIL)  # Latch hasn't looked at it yet
+    waiting = await add_run(database, *EMAIL, NOBODY_KNOWS, agent="emails")
+    await add_run(database, RunFinished(answer="Done"))
+
+    assert (await asyncio.to_thread(latch, "waiting")).output.splitlines() == [
+        f"{stopped}  circles       It wasn't finished after 50 steps",
+        f"{waiting}  emails        Nobody knows if send_email happened",
+        "  send_email {'order': 1042}",
+        "2 of 4 need a person",
+    ]
 
 
 async def test_shows_why_an_action_is_unsure(database: AsyncConnection) -> None:

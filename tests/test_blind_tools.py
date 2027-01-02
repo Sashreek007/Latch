@@ -20,15 +20,15 @@ from latch.core.events import (
     RunStarted,
     RunWaiting,
 )
-from latch.core.steps import MODEL, UseTool
+from latch.core.steps import MODEL, Answer, UseTool
 from latch.models.scripted import ScriptedModel
 from latch.store.runs import history, start
 from tests.helpers import NOON, PretendClock, running, work_for
 
 STARTED = RunStarted(agent="emails", task="My mug arrived broken")
-AGENT = replace(emails, model=replace(emails.model, wait=0))
-EMAIL, ANSWER = AGENT.model.script
-assert isinstance(EMAIL, UseTool)
+EMAIL = UseTool(tool="send_email", arguments={"order": 1042, "text": "Sorry for the mug!"})
+ANSWER = Answer(text="I wrote to the customer.")
+AGENT = replace(emails, model=ScriptedModel([EMAIL, ANSWER]))
 SENT = ActionSent(action_id="a2")
 BEFORE: list[Event] = [
     STARTED,
