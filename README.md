@@ -88,6 +88,17 @@ uv run latch budget refunds 1000
 uv run latch budgets         # with a run's id, also that run's own
 ```
 
+A tool can say above which amount a person has to approve it. For the mug shop's refunds, that's $50. So this one waits for you, and nothing is sent before you say yes:
+
+```bash
+uv run python -m examples.services.payments
+uv run latch start big_refunds "All 20 mugs arrived broken"
+uv run latch work
+uv run latch waiting         # shows both commands, latch approve and latch refuse
+```
+
+The yes only counts for exactly this action. If its amount is changed after that, or the tool is, Latch doesn't send it and asks again.
+
 The agent `everything` uses all five tools in one run. Start all three services, and tell each one to lose its next reply.
 
 ### With a real model
