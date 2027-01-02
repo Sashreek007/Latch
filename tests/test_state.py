@@ -16,6 +16,7 @@ from latch.core.events import (
     TryFailed,
 )
 from latch.core.state import RunState, apply, fold
+from tests.helpers import NOON
 
 STARTED = RunStarted(agent="support", task="My mug arrived broken")
 PLANNED = ActionPlanned(action_id="a2", tool="refund", arguments={"order": 1042})
@@ -104,6 +105,14 @@ def test_a_waiting_run_is_not_ready() -> None:
     planned = RunState(open_action=PLANNED, action_status="unsure", failed_tries=5)
 
     assert apply(planned, RunWaiting(reason="It failed")) == replace(planned, status="waiting")
+
+
+def test_the_last_try_says_how_long_the_key_works() -> None:
+    planned = RunState(open_action=PLANNED, action_status="planned")
+    with_key = ActionSent(action_id="a2", key_until=NOON)
+
+    assert apply(planned, with_key) == replace(planned, action_status="sent", key_until=NOON)
+    assert apply(replace(planned, key_until=NOON), SENT).key_until is None
 
 
 def test_fold_goes_through_all_the_events() -> None:

@@ -4,6 +4,7 @@ An event says what already happened, so it never changes. A run's list of events
 """
 
 import re
+from datetime import datetime
 from typing import Annotated, Literal
 
 from pydantic import AfterValidator, BaseModel, Field, JsonValue, TypeAdapter
@@ -55,6 +56,7 @@ class ActionSent(BaseModel, frozen=True, extra="forbid"):
 
     type: Literal["action_sent"] = "action_sent"
     action_id: str
+    key_until: datetime | None = None  # the service may have forgotten the key after this
 
 
 class ActionSettled(BaseModel, frozen=True, extra="forbid"):

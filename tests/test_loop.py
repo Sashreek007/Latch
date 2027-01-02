@@ -1,4 +1,5 @@
 import asyncio
+import re
 from collections.abc import Awaitable, Callable, Sequence
 from contextlib import suppress
 from dataclasses import replace
@@ -25,12 +26,13 @@ from latch.core.events import (
     RunWaiting,
     TryFailed,
 )
+from latch.core.settle import Kind
 from latch.core.state import Status
 from latch.core.steps import MODEL, Answer, UseTool
 from latch.models.scripted import ScriptedModel
 from latch.store import runs
 from latch.store.runs import LEASE, claim, history, overview, start
-from latch.tools.tool import Kind, WrongRequest, tool
+from latch.tools.tool import WrongRequest, tool
 from latch.worker.loop import Agent, take_a_turn, work
 from tests.helpers import NOON, PretendClock, after, another, finish, ignore, stop
 
@@ -144,7 +146,10 @@ async def test_each_tool_is_found_by_its_name(database: AsyncConnection) -> None
 @pytest.mark.parametrize(
     ("wrong", "problem"),
     [
-        (UseTool(tool="look_up", arguments={"order": 1042}), "no tool 'look_up'"),
+        (
+            UseTool(tool="look_up", arguments={"order": 1042}),
+            "'look_up', only: look_up_order$",
+        ),
         (UseTool(tool="look_up_order", arguments={"order": "blue"}), "order: Input should be"),
         (UseTool(tool="look_up_order", arguments={}), "order: Field required"),
         (UseTool(tool="look_up_order", arguments={"order": "\x00"}), "�"),
@@ -170,7 +175,7 @@ async def test_a_wrong_request_goes_back_to_the_model(
     assert planned == ActionPlanned(action_id="a2", tool=wrong.tool, arguments=wrong.arguments)
     assert isinstance(refused, ActionSettled)
     assert (refused.action_id, refused.outcome) == ("a2", "refused")
-    assert problem in refused.result
+    assert re.search(problem, refused.result)
     assert asked_again == ActionPlanned(action_id="a3", tool=MODEL, arguments={})
     assert events[-1] == WHOLE_RUN[-1]
     assert used == [1042]  # only the right request

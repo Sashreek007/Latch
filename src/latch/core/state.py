@@ -2,6 +2,7 @@
 
 from collections.abc import Iterable
 from dataclasses import dataclass, replace
+from datetime import datetime
 from typing import Literal
 
 from latch.core.actions import ActionStatus
@@ -29,6 +30,7 @@ class RunState:
     status: Status = "ready"
     open_action: ActionPlanned | None = None  # planned, but we don't know yet how it ended
     action_status: ActionStatus = "settled"  # where the last action is
+    key_until: datetime | None = None  # how long the service remembers the last action's key
     steps: int = 0  # how many actions have ended
     last_tool: str | None = None  # the tool of the last action that ended
     last_outcome: Outcome | None = None
@@ -44,8 +46,8 @@ def apply(state: RunState, event: Event) -> RunState:
             return replace(state, status="ready")
         case ActionPlanned():
             return replace(state, open_action=event, action_status="planned", failed_tries=0)
-        case ActionSent():
-            return replace(state, action_status="sent")
+        case ActionSent(key_until=key_until):
+            return replace(state, action_status="sent", key_until=key_until)
         case ActionUnsure(reason=reason):
             tries = state.failed_tries + 1
             return replace(state, action_status="unsure", failed_tries=tries, last_problem=reason)

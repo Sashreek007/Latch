@@ -1,6 +1,7 @@
 """What the mug shop's agents can do."""
 
 import os
+from datetime import timedelta
 from typing import Any
 
 import httpx
@@ -47,7 +48,8 @@ async def add_note(connection: AsyncConnection, order: int, text: str) -> str:
     return f"Noted for order {order}"
 
 
-@tool(kind="keyed")
+# The service remembers keys for 24 hours. An hour less, so that no try arrives too late.
+@tool(kind="keyed", key_lifetime=timedelta(hours=23))
 async def refund(key: str, order: int, dollars: int) -> str:
     """Give a customer their money back."""
     asked = {"order": order, "dollars": dollars}

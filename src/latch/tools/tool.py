@@ -4,22 +4,15 @@ import inspect
 import json
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
-from typing import Any, Literal, get_args
+from datetime import timedelta
+from typing import Any, get_args
 
 from psycopg import AsyncConnection
 from pydantic import BaseModel, ValidationError, create_model
 
 from latch.core.events import Arguments
+from latch.core.settle import Kind
 from latch.core.steps import MODEL
-
-# If Latch sent something and got no reply, how can it find out what happened?
-Kind = Literal[
-    "read",  # it only looks, so Latch can simply do it again
-    "local",  # it writes to the database that Latch uses too, so both are saved together
-    "keyed",  # the service recognizes a repeat by its key
-    "lookup",  # the service can be asked, with the lookup function
-    "blind",  # only a person can find out
-]
 
 # These kinds get their first argument from Latch. The model never hears about it.
 FIRST: dict[Kind, tuple[str, type]] = {
@@ -40,6 +33,7 @@ class Tool:
     arguments: type[BaseModel]  # one field for each argument that the model chooses
     function: Callable[..., Awaitable[str]]
     lookup: Callable[..., Awaitable[object]] | None
+    key_lifetime: timedelta | None
 
     def __call__(self, *args: Any, **kwargs: Any) -> Awaitable[str]:
         """Makes `refund(1042)` work, as if it was still a function."""
@@ -69,7 +63,10 @@ def find(tools: Sequence[Tool], name: str) -> Tool:
 
 
 def tool(
-    *, kind: Kind, lookup: Callable[..., Awaitable[object]] | None = None
+    *,
+    kind: Kind,
+    lookup: Callable[..., Awaitable[object]] | None = None,
+    key_lifetime: timedelta | None = None,
 ) -> Callable[[Callable[..., Awaitable[str]]], Tool]:
     """Write `@tool(kind="read")` above a function to turn it into a tool.
 
@@ -79,7 +76,8 @@ def tool(
     started a transaction on it, and ends it. If the tool raises an error, everything is undone.
 
     The first argument of a "keyed" tool is the key. Every try of the same action gets the same
-    one, so the service can tell that it's a repeat.
+    one, so the service can tell that it's a repeat. It also needs the key's lifetime: for how long
+    does the service surely remember a key?
     """
 
     def label(function: Callable[..., Awaitable[str]]) -> Tool:
@@ -92,8 +90,13 @@ def tool(
             raise ValueError(f"{name} needs a function that asks if it happened: lookup=...")
         if kind != "lookup" and lookup is not None:
             raise ValueError(f"{name} has a lookup function, but its kind is {kind!r}")
+        if kind == "keyed" and key_lifetime is None:
+            raise ValueError(f"{name} has to say how long a key is remembered: key_lifetime=...")
+        if kind != "keyed" and key_lifetime is not None:
+            raise ValueError(f"{name} has a key lifetime, but its kind is {kind!r}")
         description = inspect.getdoc(function) or ""
-        return Tool(name, kind, description, read_arguments(function, kind), function, lookup)
+        arguments = read_arguments(function, kind)
+        return Tool(name, kind, description, arguments, function, lookup, key_lifetime)
 
     return label
 

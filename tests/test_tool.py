@@ -1,5 +1,5 @@
 from collections.abc import Awaitable, Callable
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal
 from typing import Any, Literal
 
@@ -62,7 +62,7 @@ async def add_note(connection: AsyncConnection, order: int) -> str:
     return ""
 
 
-@tool(kind="keyed")
+@tool(kind="keyed", key_lifetime=timedelta(hours=23))
 async def pay(key: str, order: int) -> str:
     return ""
 
@@ -92,7 +92,15 @@ def test_what_latch_hands_over_comes_first(kind: Any, begins: str) -> None:
         with pytest.raises(
             ValueError, match=f"{function.__name__} is '{kind}'.* begin with {begins}"
         ):
-            tool(kind=kind)(function)
+            tool(kind=kind, key_lifetime=timedelta(1) if kind == "keyed" else None)(function)
+
+
+def test_a_tool_with_a_key_says_how_long_it_lasts() -> None:
+    assert pay.key_lifetime == timedelta(hours=23)
+    with pytest.raises(ValueError, match="pay .* key_lifetime="):
+        tool(kind="keyed")(pay.function)
+    with pytest.raises(ValueError, match="count_mugs has a key lifetime, but its kind is 'read'"):
+        tool(kind="read", key_lifetime=timedelta(1))(count_mugs.function)
 
 
 def test_a_lookup_tool_says_how_to_ask() -> None:

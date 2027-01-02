@@ -2,6 +2,7 @@
 
 from collections.abc import Awaitable, Callable, Iterator
 from dataclasses import replace
+from datetime import timedelta
 from typing import Any
 from uuid import UUID
 
@@ -21,17 +22,18 @@ from latch.core.events import (
     Event,
     RunFinished,
     RunStarted,
+    RunWaiting,
 )
 from latch.core.steps import MODEL, Answer, UseTool
 from latch.models.scripted import ScriptedModel
 from latch.store.runs import LEASE, append, history, start
 from latch.worker.loop import Agent, take_a_turn
-from tests.helpers import NOON, PretendClock, ignore, running, stop
+from tests.helpers import NOON, PretendClock, after, another, ignore, running, stop
 
 STARTED = RunStarted(agent="refunds", task="My mug arrived broken")
 REFUND = UseTool(tool="refund", arguments={"order": 1042, "dollars": 8})
 ANSWER = Answer(text="You get your $8 back.")
-SENT = ActionSent(action_id="a2")
+SENT = ActionSent(action_id="a2", key_until=NOON + timedelta(hours=23))  # also the second time
 BEFORE: list[Event] = [
     STARTED,
     ActionPlanned(action_id="a1", tool=MODEL, arguments={}),
@@ -158,11 +160,11 @@ async def test_a_later_try_cant_speak_for_the_first(database: AsyncConnection) -
         return answer
 
     agent = replace(new_agent(each_time_different), model=ScriptedModel([REFUND, REFUND, ANSWER]))
+    sent = SENT.model_copy(update={"action_id": "a4"})
     await work_for(300, database, PretendClock(), agent)
 
     events = await history(database, run_id)
     assert events[5:7] == [SENT, settled("No line", "did_not_happen")]  # there was no try before it
-    sent = ActionSent(action_id="a4")
     assert events[11:17] == [
         sent,
         ActionUnsure(action_id="a4", reason="TimeoutError()"),
@@ -205,3 +207,46 @@ async def test_a_service_that_isnt_there_leaves_it_unsure(
     assert sent == SENT
     assert isinstance(problem, ActionUnsure)
     assert problem.reason.startswith("ConnectError")
+
+
+@pytest.mark.parametrize("crash", [True, False])
+async def test_an_old_key_is_never_sent_again(database: AsyncConnection, crash: bool) -> None:
+    """Nobody worked for almost a day, and the service may have forgotten the key."""
+    in_time, too_late = [await start_at(database, events=6) for _ in range(2)]
+    if not crash:
+        for run_id in (in_time, too_late):
+            await append(database, run_id, 0, unsure("TimeoutError()"), "ready")
+    used: list[str] = []
+
+    async def counts(key: str, order: int, dollars: int) -> str:
+        used.append(key)
+        return "Refunded"
+
+    hours = timedelta(hours=23).total_seconds()
+    async with await another(database) as other:
+        await other.execute("UPDATE runs SET wake_at = %s WHERE id = %s", [after(hours), too_late])
+    clock = PretendClock(after(hours - 1))
+    await work_for(1, database, clock, new_agent(counts))
+    assert used == [f"{in_time}-a2"]
+    assert (await history(database, in_time))[7:9] == [SENT, settled("Refunded")]
+
+    await work_for(60, database, clock, new_agent(counts))
+    assert used == [f"{in_time}-a2"]
+    reason = "Nobody knows if refund happened, and its key is too old by now"
+    assert (await history(database, too_late))[7:] == [RunWaiting(reason=reason)]
+
+
+async def test_a_new_action_gets_a_new_key_time(database: AsyncConnection) -> None:
+    run_id = await start(database, STARTED, NOON)
+    clock = PretendClock()
+
+    async def takes_a_day(key: str, order: int, dollars: int) -> str:
+        clock.advance(24 * 3600)
+        return "Refunded"
+
+    agent = replace(new_agent(takes_a_day), model=ScriptedModel([REFUND, REFUND, ANSWER]))
+    await work_for(1, database, clock, agent)
+
+    sent = [e for e in await history(database, run_id) if isinstance(e, ActionSent)]
+    later = SENT.model_copy(update={"action_id": "a4", "key_until": after((24 + 23) * 3600)})
+    assert [event for event in sent if event.key_until] == [SENT, later]
