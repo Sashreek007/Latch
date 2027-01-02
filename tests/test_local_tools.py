@@ -1,5 +1,6 @@
 """Tools that write to your own tables. The note and the event are saved together, or not at all."""
 
+import asyncio
 from collections.abc import Awaitable, Callable
 from dataclasses import replace
 from uuid import UUID
@@ -19,7 +20,9 @@ from latch.core.events import (
     Outcome,
     RunFinished,
     RunStarted,
+    to_json,
 )
+from latch.core.state import Status
 from latch.core.steps import MODEL, Answer, UseTool
 from latch.models.scripted import ScriptedModel
 from latch.store.runs import LEASE, append, claim, history, start
@@ -226,3 +229,59 @@ async def test_a_tool_that_became_local_later_stays_unsure(
 
     assert failures == ["StillUnsure"]
     assert await notes(shop) == []
+
+
+@pytest.mark.parametrize(
+    ("crash", "events"),
+    [
+        ("before the note", 5),
+        ("after the note", 5),
+        ("before the event", 5),
+        ("halfway through the event", 5),
+        ("after both", 6),
+    ],
+)
+async def test_a_crash_at_any_point_leaves_exactly_one_note(
+    shop: AsyncConnection, monkeypatch: pytest.MonkeyPatch, crash: str, events: int
+) -> None:
+    run_id = await start_at(shop, events=5)
+
+    def crash_if(here: str) -> None:
+        if crash == here:
+            mine.pgconn.finish()  # a dead worker can't tell Postgres to undo anything
+            raise SystemExit
+
+    async def crashes(connection: AsyncConnection, text: str) -> str:
+        crash_if("before the note")
+        result = await add_note(connection, text)
+        crash_if("after the note")
+        return result
+
+    async def crashing_append(
+        connection: AsyncConnection, run_id: UUID, ticket: int, event: Event, status: Status
+    ) -> int:
+        crash_if("before the event")
+        return await append(connection, run_id, ticket, event, status)
+
+    def crashing_json(event: Event) -> str:
+        crash_if("halfway through the event")
+        return to_json(event)
+
+    def saved(run_id: UUID, number: int, event: Event) -> None:
+        crash_if("after both")
+
+    async with await another(shop) as mine:
+        with monkeypatch.context() as patch, pytest.raises(SystemExit):
+            patch.setattr("latch.worker.loop.append", crashing_append)
+            patch.setattr("latch.store.runs.to_json", crashing_json)
+            agent = new_agent(crashes)
+            await take_a_turn(mine, PretendClock(), LEASE, lambda name: agent, saved, stop)
+
+    async with asyncio.timeout(5):
+        while await history(shop, run_id) != WHOLE_RUN[:events]:
+            await asyncio.sleep(0.01)  # until Postgres has noticed it
+    assert await notes(shop) == ["The handle is broken"] * (events - 5)
+
+    await finish(shop, PretendClock(after(30)), new_agent())
+    assert await history(shop, run_id) == WHOLE_RUN
+    assert await notes(shop) == ["The handle is broken"]
