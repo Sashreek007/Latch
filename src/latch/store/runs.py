@@ -2,17 +2,40 @@
 
 from collections.abc import Callable, Collection, Sequence
 from datetime import datetime, timedelta
-from uuid import UUID, uuid4
+from typing import Literal, LiteralString
+from uuid import UUID, uuid4, uuid5
 
 from psycopg import AsyncConnection
-from psycopg.errors import LockNotAvailable
+from psycopg.errors import LockNotAvailable, UniqueViolation
 
 from latch.core.events import Event, PersonDecided, RunStarted, from_json, to_json
 from latch.core.state import RunState, Status, apply, fold
 from latch.store import actions, budgets
 
 LEASE = timedelta(seconds=30)  # how long a worker borrows a run, if nobody says otherwise
+# A key and this number together make a run's id. Never change it, or old keys make new runs.
+KEYS = UUID("5f0c5be1-6a0e-4c62-9a1d-2f6a3b1c7d84")
 PATIENCE = timedelta(seconds=5)  # how long a person waits for a worker that's just saving something
+
+
+# Where a run is, in the words of `latch runs`.
+Place = Literal["ready", "borrowed", "asleep", "waiting", "stopped", "done", "cancelled"]
+PLACE: LiteralString = """
+    CASE
+        WHEN status <> 'ready' THEN status
+        WHEN lease_ends_at > %(now)s THEN 'borrowed'
+        WHEN wake_at > %(now)s THEN 'asleep'
+        ELSE 'ready'
+    END
+"""
+
+
+class NoRun(LookupError):
+    """There is no run with this id."""
+
+
+class KeyUsed(Exception):
+    """This key belongs to another run already."""
 
 
 class LostLease(Exception):
@@ -23,9 +46,11 @@ class Busy(Exception):
     """A worker is writing something in this run, and it takes longer than a person should wait."""
 
 
-async def start(connection: AsyncConnection, started: RunStarted, now: datetime) -> UUID:
+async def start(
+    connection: AsyncConnection, started: RunStarted, now: datetime, run_id: UUID | None = None
+) -> UUID:
     """Saves a new run with its first event and its budgets, and returns the run's id."""
-    run_id = uuid4()
+    run_id = run_id or uuid4()
     async with connection.transaction():
         await connection.execute(
             "INSERT INTO runs (id, agent, status, wake_at) VALUES (%s, %s, 'ready', %s)",
@@ -34,6 +59,24 @@ async def start(connection: AsyncConnection, started: RunStarted, now: datetime)
         await budgets.create(connection, run_id, started.budgets)
         await append(connection, run_id, 0, started, "ready")  # nobody has claimed it yet
     return run_id
+
+
+async def start_once(
+    connection: AsyncConnection, started: RunStarted, now: datetime, key: str
+) -> UUID:
+    """The same key always means the same run, so nobody gets two if they have to ask again.
+
+    Raises KeyUsed if the run with this key has another agent or another task.
+    """
+    run_id = uuid5(KEYS, key)
+    try:
+        return await start(connection, started, now, run_id)
+    except UniqueViolation:  # Postgres has waited until the other one was saved
+        first = (await history(connection, run_id))[0]
+        assert isinstance(first, RunStarted)
+        if (first.agent, first.task) != (started.agent, started.task):
+            raise KeyUsed(f"The key {key!r} belongs to another run already: {run_id}") from None
+        return run_id
 
 
 async def append(
@@ -72,7 +115,7 @@ async def history(connection: AsyncConnection, run_id: UUID) -> list[Event]:
     )
     rows = await cursor.fetchall()
     if not rows:
-        raise LookupError(f"There is no run {run_id}")
+        raise NoRun(f"There is no run {run_id}")
     return [from_json(text) for (text,) in rows]
 
 
@@ -175,7 +218,7 @@ async def decide(
             raise Busy("A worker is writing something in this run right now. Try again.") from None
         row = await cursor.fetchone()
         if row is None:
-            raise LookupError(f"There is no run {run_id}")
+            raise NoRun(f"There is no run {run_id}")
         [ticket] = row
         state = fold(await history(connection, run_id))
         events = choose(state)
@@ -198,16 +241,12 @@ async def decide(
     return saved
 
 
-async def overview(connection: AsyncConnection, now: datetime) -> list[tuple[UUID, str, int, str]]:
+async def overview(
+    connection: AsyncConnection, now: datetime
+) -> list[tuple[UUID, str, int, Place]]:
     """Each run's id, its agent, how many events it has and where it is. The oldest comes first."""
     cursor = await connection.execute(
-        "SELECT id, agent, next_seq - 1,"
-        " CASE"
-        "  WHEN status <> 'ready' THEN status"
-        "  WHEN lease_ends_at > %(now)s THEN 'borrowed'"
-        "  WHEN wake_at > %(now)s THEN 'asleep'"
-        "  ELSE 'ready'"
-        " END"
+        f"SELECT id, agent, next_seq - 1, {PLACE}"
         " FROM runs JOIN events ON run_id = id AND seq = 1"
         " ORDER BY at",
         {"now": now},
