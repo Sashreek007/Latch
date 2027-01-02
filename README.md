@@ -90,6 +90,19 @@ uv run latch budgets         # with a run's id, also that run's own
 
 The agent `everything` uses all five tools in one run. Start all three services, and tell each one to lose its next reply.
 
+### With a real model
+
+So far, all models only followed a script. The agent `helper` asks Claude. That costs real money, usually one or two cents for each run, and the run's budget is 50 cents. It needs all three services and a sign-in:
+
+```bash
+ant auth login   # or set ANTHROPIC_API_KEY, ant CLI: https://platform.claude.com/docs/en/cli-sdks-libraries/cli/quickstart
+export LATCH_AGENTS=examples.support.claude
+uv run latch start helper "My mug from order 1042 arrived broken. I'd like my money back."
+uv run latch work
+```
+
+It's Claude Sonnet, unless `CLAUDE_MODEL` says `claude-opus-5-6`. If Claude says no, or its answer is cut off, the run waits for a person. What Claude is told is saved with each run, so you can edit the agent while its runs are still going.
+
 ## Working on it
 
 ```bash

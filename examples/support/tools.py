@@ -14,7 +14,8 @@ from latch.tools.tool import tool
 ORDERS = {
     1042: "One blue mug for $8.00, delivered",
     1043: "Two green mugs for $15.00, on their way",
-    1044: "20 mugs with a company's name for $220.00, delivered",
+    1044: "One white mug for $6.00, delivered",
+    1045: "20 mugs with a company's name for $220.00, delivered",
 }
 
 # Each of these is a program of its own. They're in examples/services.
