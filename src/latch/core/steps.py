@@ -5,12 +5,9 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, Field, TypeAdapter
 
-from latch.core.events import ActionPlanned, Arguments, Text
+from latch.core.events import MODEL, ActionPlanned, Arguments, Text
 from latch.core.retry import MAX_TRIES
 from latch.core.state import RunState
-
-# Asking the model is an action like any other. This is the name of its tool.
-MODEL = "model"
 
 MAX_STEPS = 50  # a run that needs more is probably going in circles
 
@@ -94,6 +91,8 @@ def next_step(state: RunState) -> Plan | Do | Doubt | Wait | Finish | Stop | Non
             return Finish(reply.text)
         plan = Plan(reply.tool, reply.arguments)
 
+    if state.trouble is not None:
+        return Wait(state.trouble)
     if state.steps - state.steps_before >= MAX_STEPS:
         return Stop(f"It wasn't finished after {state.steps} steps")
     return plan

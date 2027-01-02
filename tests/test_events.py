@@ -9,20 +9,33 @@ from latch.core.events import (
     ActionSent,
     ActionSettled,
     ActionUnsure,
+    EmptyBudget,
     Event,
     PersonDecided,
     RunFinished,
     RunStarted,
     RunStopped,
     RunWaiting,
+    ToolDescription,
     TryFailed,
     from_json,
     to_json,
 )
+from latch.core.money import Money
 
 STARTED = RunStarted(agent="support", task="My mug arrived broken")
 EVENTS = [
     STARTED,
+    STARTED.model_copy(
+        update={
+            "instructions": "Be kind",
+            "tools": [
+                ToolDescription(
+                    name="look", description="", arguments={"properties": {"order": {"min": 1}}}
+                )
+            ],
+        }
+    ),
     ActionPlanned(action_id="a1", tool="look_up_order", arguments={"order": 1042}),
     ActionPlanned(action_id="a2", tool="odd", arguments={"a": [1.5, None, {"b": True}]}),
     ActionSent(action_id="a1"),
@@ -31,9 +44,11 @@ EVENTS = [
     ActionSettled(action_id="a1", outcome="happened", result='He said "thanks" 💙\n'),
     ActionUnsure(action_id="a1", reason="TimeoutError()"),
     TryFailed(reason="ValueError()"),
-    RunWaiting(reason="It failed 5 times"),
+    RunWaiting(reason="It failed 8 times"),
+    RunWaiting(reason="No money", empty=EmptyBudget(name="model", shared=True)),
     PersonDecided(decision="did_not_happen"),
     PersonDecided(decision="go_on"),
+    PersonDecided(decision="go_on", budget="model", added=Money(1)),
     RunFinished(answer=""),
     RunStopped(reason="It wasn't finished"),
 ]
@@ -84,6 +99,14 @@ def test_odd_characters_are_replaced_in_arguments_too(odd: str) -> None:
 
 
 def test_an_old_event_still_works() -> None:
+    old = '{"type": "run_started", "agent": "support", "task": "My mug arrived broken"}'
+    assert from_json(old) == STARTED  # without instructions, tools and budgets
+    old = '{"type": "action_settled", "action_id": "a1", "outcome": "happened", "result": "Hi"}'
+    assert from_json(old) == ActionSettled(action_id="a1", outcome="happened", result="Hi")
+    old = '{"type": "run_waiting", "reason": "It failed 8 times"}'
+    assert from_json(old) == RunWaiting(reason="It failed 8 times")
+    old = '{"type": "person_decided", "decision": "go_on"}'
+    assert from_json(old) == PersonDecided(decision="go_on")
     assert from_json('{"type": "action_sent", "action_id": "a1"}') == ActionSent(action_id="a1")
 
 

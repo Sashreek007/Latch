@@ -2,9 +2,11 @@
 
 import json
 import time
+from collections.abc import Mapping
 from contextlib import suppress
 from email.message import Message
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from math import ceil
 from threading import Lock
 from typing import Any
 from urllib.parse import parse_qsl, urlsplit
@@ -17,12 +19,14 @@ class Service(ThreadingHTTPServer):
 
     daemon_threads = True  # Ctrl-C doesn't wait for anyone
     delay = 30.0  # seconds, for a request that we tell it to delay
+    break_time = 30.0  # seconds, if we tell it to take a break
 
     def __init__(self, port: int) -> None:
         super().__init__(("127.0.0.1", port), Handler)  # only this computer can reach it
         self.record: list[dict[str, Any]] = []
         self.replies_to_lose = 0
         self.requests_to_delay = 0
+        self.busy_until = 0.0
         self.lock = Lock()  # each request has its own thread, and they all use the record
 
     def answer(self, headers: Message, body: dict[str, Any]) -> Reply:
@@ -61,6 +65,14 @@ class Handler(BaseHTTPRequestHandler):
             self.server.requests_to_delay += 1
             return self.reply(200, f"The next request takes {self.server.delay} seconds to arrive")
 
+        if self.path == "/take-a-break":
+            self.server.busy_until = time.monotonic() + self.server.break_time
+            return self.reply(200, f"No work for {self.server.break_time} seconds")
+        busy = self.server.busy_until - time.monotonic()
+        if busy > 0:
+            print("Busy:   come back later", flush=True)
+            return self.reply(503, {"error": "Too busy"}, {"Retry-After": str(ceil(busy))})
+
         with self.server.lock:
             slow = self.server.requests_to_delay > 0
             self.server.requests_to_delay -= slow
@@ -78,11 +90,13 @@ class Handler(BaseHTTPRequestHandler):
         with suppress(ConnectionError):  # maybe nobody waits for the answer any more
             self.reply(status, answer)
 
-    def reply(self, status: int, answer: Any) -> None:
+    def reply(self, status: int, answer: Any, headers: Mapping[str, str] | None = None) -> None:
         text = json.dumps(answer).encode() + b"\n"
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(text)))
+        for name, value in (headers or {}).items():
+            self.send_header(name, value)
         self.end_headers()
         self.wfile.write(text)
 

@@ -7,12 +7,15 @@ from typing import Any
 import httpx
 from psycopg import AsyncConnection
 
-from latch.core.actions import DidNotHappen, Found, NotFound, Refused
+from latch.core.actions import DidNotHappen, Found, NotFound, Refused, TryLater
+from latch.core.money import Money, in_dollars, usd
 from latch.tools.tool import tool
 
 ORDERS = {
-    1042: "One blue mug, delivered",
-    1043: "Two green mugs, on their way",
+    1042: "One blue mug for $8.00, delivered",
+    1043: "Two green mugs for $15.00, on their way",
+    1044: "One white mug for $6.00, delivered",
+    1045: "20 mugs with a company's name for $220.00, delivered",
 }
 
 # Each of these is a program of its own. They're in examples/services.
@@ -27,6 +30,9 @@ async def call(method: str, url: str, **more: Any) -> Any:
     """Sends a request to a service, and returns its reply."""
     async with httpx.AsyncClient(timeout=TIMEOUT) as client:
         reply = await client.request(method, url, **more)
+    if reply.status_code in (429, 503):  # it's too busy, and maybe it says for how long
+        wait = timedelta(seconds=int(reply.headers.get("Retry-After", 0)))
+        raise TryLater(reply.json()["error"], wait)
     if reply.is_client_error:  # 400 to 499: it understood us, and said no
         raise Refused(reply.json()["error"])
     reply.raise_for_status()  # 500 and more: it broke, and maybe after it had done the work
@@ -51,13 +57,13 @@ async def add_note(connection: AsyncConnection, order: int, text: str) -> str:
 
 
 # The service remembers keys for 24 hours. An hour less, so that no try arrives too late.
-@tool(kind="keyed", key_lifetime=timedelta(hours=23))
-async def refund(key: str, order: int, dollars: int) -> str:
+@tool(kind="keyed", key_lifetime=timedelta(hours=23), spends="refunds", ask_above=usd("50"))
+async def refund(key: str, order: int, amount: Money) -> str:
     """Give a customer their money back."""
-    asked = {"order": order, "dollars": dollars}
+    asked = {"order": order, "amount": in_dollars(amount)}
     headers = {"Idempotency-Key": key}
     done = await call("POST", f"{PAYMENTS}/refunds", json=asked, headers=headers)
-    return f"Refund {done['id']}: ${dollars} for order {order}"
+    return f"Refund {done['id']}: ${in_dollars(amount)} for order {order}"
 
 
 async def find_parcel(key: str, order: int) -> Found | NotFound:

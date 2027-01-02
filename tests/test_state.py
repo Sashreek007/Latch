@@ -4,17 +4,21 @@ import pytest
 
 from latch.core.actions import ActionStatus
 from latch.core.events import (
+    MODEL,
     ActionPlanned,
     ActionSent,
     ActionSettled,
     ActionUnsure,
+    Hold,
     Outcome,
+    PersonDecided,
     RunFinished,
     RunStarted,
     RunStopped,
     RunWaiting,
     TryFailed,
 )
+from latch.core.money import Money
 from latch.core.state import RunState, apply, fold
 from tests.helpers import NOON
 
@@ -121,6 +125,31 @@ def test_the_last_try_says_when_it_cant_arrive_any_more() -> None:
 
     assert apply(planned, with_window) == replace(planned, action_status="sent", certain_at=NOON)
     assert apply(replace(planned, certain_at=NOON), SENT).certain_at is None
+
+
+TEN = Hold(budget="model", amount=Money(10))
+
+
+@pytest.mark.parametrize(("cost", "too_much"), [(None, False), (10, False), (11, True)])
+def test_remembers_if_it_was_more_than_what_was_held(cost: Money | None, too_much: bool) -> None:
+    sent = [ActionSent(action_id="a2", hold=TEN), ActionUnsure(action_id="a2", reason="?"), SENT]
+    settled = SETTLED.model_copy(update={"cost": cost})
+    state = fold([STARTED, PLANNED, *sent, settled])  # the second try uses the same money
+    reason = "refund cost $0.000011, and only $0.00001 was held"
+    assert state.trouble == (reason if too_much else None)
+
+    assert apply(state, PersonDecided(decision="go_on")).trouble is None
+
+
+@pytest.mark.parametrize(("tool", "outcome"), [(MODEL, "happened"), ("refund", "refused")])
+def test_only_a_no_from_the_model_is_trouble(tool: str, outcome: Outcome) -> None:
+    def after(tool: str, outcome: Outcome) -> RunState:
+        planned = ActionPlanned(action_id="a2", tool=tool, arguments={})
+        settled = ActionSettled(action_id="a2", outcome=outcome, result="I can't help with that")
+        return fold([STARTED, planned, SENT, settled])
+
+    assert after(MODEL, "refused").trouble == "The model gave no answer. I can't help with that"
+    assert after(tool, outcome).trouble is None
 
 
 def test_fold_goes_through_all_the_events() -> None:

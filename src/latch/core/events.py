@@ -9,6 +9,8 @@ from typing import Annotated, Literal
 
 from pydantic import AfterValidator, BaseModel, Field, JsonValue, TypeAdapter
 
+from latch.core.money import Money
+
 
 def _storable(text: str) -> str:
     """Puts a � where Postgres can't store the character: a zero, or half of an emoji."""
@@ -32,14 +34,30 @@ Text = Annotated[str, AfterValidator(_storable)]
 Arguments = Annotated[dict[str, JsonValue], AfterValidator(_all_storable)]
 
 
+# Asking the model is an action like any other. This is the name of its tool.
+MODEL = "model"
+
 # How an action can end. There's no word for "unsure" here, because then it hasn't ended.
 Outcome = Literal["happened", "did_not_happen", "refused"]
 
 
+class ToolDescription(BaseModel, frozen=True, extra="forbid"):
+    """What the model is told about a tool."""
+
+    name: str
+    description: str
+    arguments: dict[str, JsonValue]  # a JSON schema, which says what the model may write
+
+
 class RunStarted(BaseModel, frozen=True, extra="forbid"):
+    """What the model is told is saved too, so it stays the same if somebody edits the agent."""
+
     type: Literal["run_started"] = "run_started"
     agent: str
     task: Text
+    budgets: dict[str, Money] = {}  # the most that the run may spend, by name
+    instructions: str = ""
+    tools: list[ToolDescription] = []
 
 
 class ActionPlanned(BaseModel, frozen=True, extra="forbid", allow_inf_nan=False):
@@ -51,6 +69,13 @@ class ActionPlanned(BaseModel, frozen=True, extra="forbid", allow_inf_nan=False)
     arguments: Arguments
 
 
+class Hold(BaseModel, frozen=True, extra="forbid"):
+    """Money that's set aside, so that nobody else can spend it."""
+
+    budget: str
+    amount: Money
+
+
 class ActionSent(BaseModel, frozen=True, extra="forbid"):
     """The action is about to be sent. From now on it may have happened, even after a crash."""
 
@@ -58,6 +83,7 @@ class ActionSent(BaseModel, frozen=True, extra="forbid"):
     action_id: str
     key_until: datetime | None = None  # the service may have forgotten the key after this
     certain_at: datetime | None = None  # it can't arrive any more after this
+    hold: Hold | None = None
 
 
 class ActionSettled(BaseModel, frozen=True, extra="forbid"):
@@ -67,6 +93,8 @@ class ActionSettled(BaseModel, frozen=True, extra="forbid"):
     action_id: str
     outcome: Outcome
     result: Text
+    cost: Money | None = None  # None means what was held for it, if it happened
+    reply: Arguments | None = None  # the model's whole reply, in its own format
 
 
 class ActionUnsure(BaseModel, frozen=True, extra="forbid"):
@@ -75,6 +103,7 @@ class ActionUnsure(BaseModel, frozen=True, extra="forbid"):
     type: Literal["action_unsure"] = "action_unsure"
     action_id: str
     reason: Text
+    cost: Money | None = None  # if at least that is certain
 
 
 class TryFailed(BaseModel, frozen=True, extra="forbid"):
@@ -84,18 +113,31 @@ class TryFailed(BaseModel, frozen=True, extra="forbid"):
     reason: Text
 
 
+class EmptyBudget(BaseModel, frozen=True, extra="forbid"):
+    """There isn't enough left in it for the next step."""
+
+    name: str
+    shared: bool  # by all runs, so it isn't only about this one
+
+
 class RunWaiting(BaseModel, frozen=True, extra="forbid"):
     """Latch can't go on by itself. Nobody works on the run until a person has helped."""
 
     type: Literal["run_waiting"] = "run_waiting"
     reason: Text
+    empty: EmptyBudget | None = None  # if it waits for money
+    approve: str | None = None  # if it waits for a yes, the fingerprint of the action
 
 
 class PersonDecided(BaseModel, frozen=True, extra="forbid"):
     """A person has helped, so the run can go on."""
 
     type: Literal["person_decided"] = "person_decided"
-    decision: Literal["happened", "did_not_happen", "go_on"]
+    decision: Literal["happened", "did_not_happen", "go_on", "approved", "refused"]
+    action_id: str | None = None  # the action that it's about, if it's about one
+    fingerprint: str | None = None  # the yes only counts for exactly this
+    budget: str | None = None  # the run may spend more from this one
+    added: Money | None = None  # so much more
 
 
 class RunFinished(BaseModel, frozen=True, extra="forbid"):

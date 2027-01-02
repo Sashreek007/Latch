@@ -21,6 +21,7 @@ from latch.core.events import (
     ActionSettled,
     ActionUnsure,
     Event,
+    Hold,
     PersonDecided,
     RunFinished,
     RunStarted,
@@ -28,8 +29,18 @@ from latch.core.events import (
     RunWaiting,
     TryFailed,
 )
-from latch.core.person import NoQuestion, answer, can_answer, can_go_on, go_on
+from latch.core.money import Money, in_dollars, usd
+from latch.core.person import (
+    NoQuestion,
+    answer,
+    approve,
+    can_answer,
+    can_go_on,
+    go_on,
+    refuse,
+)
 from latch.core.state import RunState, fold
+from latch.store import budgets
 from latch.store.clock import PostgresClock
 from latch.store.database import connect, connect_again
 from latch.store.migrate import migrate, new_files
@@ -78,13 +89,13 @@ def start_a_run(agent: str, task: str) -> None:
     """Save a new run and print its id. `latch work` does the work."""
 
     async def command() -> None:
-        try:
-            find_agent(agent)
-        except LookupError as error:
-            fail(str(error))
+        agents = load_agents()
+        if agent not in agents:
+            fail(f"There is no agent {agent!r}, only: {', '.join(agents)}")
+        started = agents[agent].new_run(task)
         async with await connect() as connection:
             now = await PostgresClock(connection).now()
-            typer.echo(await start(connection, RunStarted(agent=agent, task=task), now))
+            typer.echo(await start(connection, started, now))
 
     run(command())
 
@@ -108,19 +119,20 @@ def start_a_worker() -> None:
         typer.echo("\nFinishing this step first. Press Ctrl-C again to stop at once.", err=True)
 
     lease = read_lease()
-    load_agents()  # stops here if they can't be loaded, because then no run would work
+    agents = load_agents()  # stops here if they can't be loaded
 
     async def command() -> None:
         async with await connect(lease) as connection:  # stops here if something is wrong already
             if await new_files(connection):
                 fail(MIGRATE)
         connection = await connect(lease)
-        typer.echo(f"Worker {os.getpid()}. It looks for runs until you press Ctrl-C.")
+        known = ", ".join(agents)
+        typer.echo(f"Worker {os.getpid()}. Until Ctrl-C, it works on the runs of: {known}")
         while True:
             try:
                 async with connection:
                     clock = PostgresClock(connection)
-                    return await work(connection, clock, lease, find_agent, saved, failed, stopping)
+                    return await work(connection, clock, lease, agents, saved, failed, stopping)
             except OperationalError as error:
                 reason = str(error).partition("\n")[0]
                 typer.echo(f"Lost Postgres, trying again every second. {reason}", err=True)
@@ -149,6 +161,45 @@ def list_runs() -> None:
     run(command())
 
 
+@app.command("budget")
+def share_a_budget(name: str, dollars: str) -> None:
+    """Set a limit for all runs together, for example: latch budget refunds 1000"""
+    most = read_dollars(dollars)
+
+    async def command() -> None:
+        async with await connect() as connection:
+            await budgets.share(connection, name, most)
+            shared = await budgets.overview(connection, None)
+        print_budgets([budget for budget in shared if budget.name == name])
+
+    run(command())
+
+
+@app.command("budgets")
+def list_budgets(run_id: Annotated[UUID | None, typer.Argument()] = None) -> None:
+    """List the budgets that all runs share. With a run's id, also the run's own."""
+
+    async def command() -> None:
+        async with await connect() as connection:
+            if run_id is not None:
+                try:
+                    await history(connection, run_id)
+                except LookupError as error:  # a wrong id shouldn't look like a run without limits
+                    fail(str(error))
+            print_budgets(await budgets.overview(connection, run_id))
+
+    run(command())
+
+
+def print_budgets(found: Sequence[budgets.Budget]) -> None:
+    for each in found:
+        spent, held, most = (in_dollars(money) for money in (each.spent, each.held, each.most))
+        whose = "all runs" if each.shared else "this run"
+        typer.echo(f"{each.name:12}  {whose}  ${spent} spent and ${held} held, of ${most}")
+    if not found:
+        typer.echo("No budgets")
+
+
 @app.command("waiting")
 def list_runs_that_need_a_person() -> None:
     """List the runs that can't go on without a person, and why."""
@@ -165,11 +216,19 @@ def list_runs_that_need_a_person() -> None:
                 state = fold(events)
                 action = state.open_action
                 if action is not None:
-                    typer.echo(f"  {action.tool} {action.arguments}")
-                if can_answer(state):
-                    typer.echo(f"  Find out, then: latch answer {run_id} happened")
-                    typer.echo(f"              or: latch answer {run_id} did-not-happen")
-                if can_go_on(state):
+                    name = action.action_id
+                    typer.echo(f"  {name}  {action.tool} {action.arguments}")
+                    if state.approve is not None:
+                        typer.echo(f"  To say yes:     latch approve {run_id} {name}")
+                        typer.echo(f"  To say no:      latch refuse {run_id} {name}")
+                    if can_answer(state):
+                        typer.echo(f"  Find out, then: latch answer {run_id} {name} happened")
+                        typer.echo(f"              or: latch answer {run_id} {name} did-not-happen")
+                if state.empty is not None and state.empty.shared:
+                    typer.echo(f"  For all runs:   latch budget {state.empty.name} DOLLARS")
+                if state.empty is not None and not state.empty.shared:
+                    typer.echo(f"  For more money: latch continue {run_id} --add DOLLARS")
+                elif can_go_on(state):
                     typer.echo(f"  To try again:   latch continue {run_id}")
         typer.echo(f"{len(stuck)} of {len(runs)} need a person")
 
@@ -182,15 +241,31 @@ class Answer(StrEnum):
 
 
 @app.command("answer")
-def answer_a_run(run_id: UUID, what: Answer) -> None:
-    """Say if the run's last action happened, after you've found out. Then the run goes on."""
-    help_a_run(run_id, lambda state: answer(state, what is Answer.happened))
+def answer_a_run(run_id: UUID, action: str, what: Answer) -> None:
+    """Say if an action happened, after you've found out. Then the run goes on."""
+    help_a_run(run_id, lambda state: answer(state, action, what is Answer.happened))
+
+
+@app.command("approve")
+def approve_an_action(run_id: UUID, action: str) -> None:
+    """Say yes to exactly this action. Then it's sent."""
+    help_a_run(run_id, lambda state: approve(state, action))
+
+
+@app.command("refuse")
+def refuse_an_action(run_id: UUID, action: str) -> None:
+    """Say no to this action. It isn't sent, and the model is told."""
+    help_a_run(run_id, lambda state: refuse(state, action))
 
 
 @app.command("continue")
-def continue_a_run(run_id: UUID) -> None:
-    """Let a run go on that was stopped, or that had five errors in a row."""
-    help_a_run(run_id, go_on)
+def continue_a_run(
+    run_id: UUID,
+    add: Annotated[str | None, typer.Option(help="Dollars, if the run's budget was empty.")] = None,
+) -> None:
+    """Let a run go on that was stopped, had eight errors in a row, or ran out of money."""
+    more = None if add is None else read_dollars(add)
+    help_a_run(run_id, lambda state: go_on(state, more))
 
 
 def help_a_run(run_id: UUID, choose: Callable[[RunState], Sequence[Event]]) -> None:
@@ -238,6 +313,13 @@ def fail(message: str) -> NoReturn:
     raise typer.Exit(1)
 
 
+def read_dollars(text: str) -> Money:
+    try:
+        return usd(text)
+    except ValueError as error:
+        fail(str(error))
+
+
 def read_lease() -> timedelta:
     """How long a worker borrows a run, in seconds."""
     text = os.environ.get("LATCH_LEASE")
@@ -250,13 +332,6 @@ def read_lease() -> timedelta:
     if lease <= timedelta(0):
         fail(f"LATCH_LEASE has to be a number of seconds above 0, not {text!r}")
     return lease
-
-
-def find_agent(name: str) -> Agent:
-    agents = load_agents()
-    if name not in agents:
-        raise LookupError(f"There is no agent {name!r}, only: {', '.join(agents)}")
-    return agents[name]
 
 
 def load_agents() -> dict[str, Agent]:
@@ -278,16 +353,22 @@ def describe(number: int, event: Event) -> str:
             text = f"{task!r}"
         case ActionPlanned(tool=tool, arguments=arguments):
             text = f"{tool} {arguments}"
+        case ActionSent(hold=Hold(budget=budget, amount=amount)):
+            text = f"holds ${in_dollars(amount)} of {budget}"
         case ActionSent():
             text = ""
-        case ActionSettled(outcome=outcome, result=result):
+        case ActionSettled(outcome=outcome, result=result, cost=cost):
             text = f"{outcome}: {result!r}"
+            if cost is not None:
+                text += f" for ${in_dollars(cost)}"
         case ActionUnsure(reason=reason) | TryFailed(reason=reason):
             text = reason
         case RunWaiting(reason=reason) | RunStopped(reason=reason):
             text = reason
-        case PersonDecided(decision=decision):
-            text = decision
+        case PersonDecided(budget=str(budget), added=int(added)):
+            text = f"go_on with ${in_dollars(Money(added))} more for {budget}"
+        case PersonDecided(decision=decision, action_id=action_id):
+            text = f"{decision} {action_id}" if action_id else decision
         case RunFinished(answer=answer):
             text = f"{answer!r}"
     return f"{number:3}  {event.type:14}  {text}".rstrip()

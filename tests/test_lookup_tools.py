@@ -14,6 +14,7 @@ from examples.support import tools
 from examples.support.agent import replacements
 from latch.core.actions import DidNotHappen, Found, NotFound, Refused
 from latch.core.events import (
+    MODEL,
     ActionPlanned,
     ActionSent,
     ActionSettled,
@@ -24,12 +25,12 @@ from latch.core.events import (
     RunWaiting,
     TryFailed,
 )
-from latch.core.steps import MODEL, Answer, UseTool
+from latch.core.steps import Answer, UseTool
 from latch.models.scripted import ScriptedModel
 from latch.store.runs import LEASE, append, history, overview, start
 from latch.tools.tool import tool
 from latch.worker.loop import Agent, take_a_turn
-from tests.helpers import NOON, PretendClock, after, ignore, running, stop, work_for
+from tests.helpers import NOON, PretendClock, after, ignore, running, stop, with_wait, work_for
 
 WINDOW = 60  # seconds
 WAIT = 5 + WINDOW  # it's sent at most 5 seconds after it was saved as sent
@@ -138,9 +139,9 @@ async def test_nobody_is_held_while_a_run_waits(database: AsyncConnection) -> No
     statuses = {run_id: status for run_id, _, _, status in await overview(database, clock.time)}
     assert statuses == {slow: "asleep", other: "done"}
     clock.time = after(WAIT - 0.001)
-    assert not await take_a_turn(database, clock, LEASE, lambda name: agent, ignore, stop)
+    assert not await take_a_turn(database, clock, LEASE, {agent.name: agent}, ignore, stop)
     clock.time = after(WAIT)
-    assert await take_a_turn(database, clock, LEASE, lambda name: agent, ignore, stop)
+    assert await take_a_turn(database, clock, LEASE, {agent.name: agent}, ignore, stop)
     assert (await history(database, slow))[-1] == settled()
 
 
@@ -172,9 +173,9 @@ async def test_if_nobody_can_be_asked_a_person_has_to_look(database: AsyncConnec
     await work_for(300, database, clock, down)
 
     failed = TryFailed(reason="ConnectionError('No line')")
-    reason = f"It failed 5 times. The last time: {failed.reason}"
+    reason = f"It failed 8 times. The last time: {failed.reason}"
     assert await history(database, run_id) == [
-        *BEFORE, sent(), unsure(), failed, failed, failed, failed, RunWaiting(reason=reason)
+        *BEFORE, sent(), unsure(), *[failed] * 7, RunWaiting(reason=reason)
     ]  # fmt: skip
     assert warehouse.tries == [NOON]  # never again, because nobody said "not found"
 
@@ -223,7 +224,7 @@ async def test_the_mug_shop_ships_one_mug_after_a_lost_reply(
 ) -> None:
     warehouse.post("/lose-next-reply")
     runs: list[UUID] = [await start(database, STARTED, NOON) for _ in range(2)]
-    agent = replace(replacements, model=replace(replacements.model, wait=0))
+    agent = with_wait(replacements, 0)
     await work_for(120, database, PretendClock(), agent)
 
     parcels = warehouse.get("/").json()

@@ -19,7 +19,7 @@ from latch.core.events import ActionSettled, PersonDecided, RunFinished, RunStar
 from latch.core.person import answer
 from latch.store.runs import decide, history, start
 from latch.tools.tool import Tool
-from tests.helpers import NOON, PretendClock, running, work_for
+from tests.helpers import NOON, PretendClock, running, with_wait, work_for
 
 
 @pytest.fixture
@@ -57,12 +57,12 @@ async def test_everything_happens_once(
     await database.execute((Path(tools.__file__).parent / "tables.sql").read_bytes())
     look_up_order, add_note, *others = everything.tools
     agent = replace(
-        everything,
-        model=replace(everything.model, wait=0),
+        with_wait(everything, 0),
         tools=[dies_once(look_up_order), dies_once(add_note), *others],
     )
     clock = PretendClock()
-    run_id = await start(database, RunStarted(agent="everything", task="It's broken"), NOON)
+    started = RunStarted(agent="everything", task="It's broken", budgets=dict(everything.budgets))
+    run_id = await start(database, started, NOON)
 
     for _ in range(2):  # in the order lookup, and in the note
         with pytest.raises(SystemExit):
@@ -73,18 +73,18 @@ async def test_everything_happens_once(
     assert (await history(database, run_id))[-1] == RunWaiting(reason=reason)
 
     assert len(services["EMAILS"].get("/").json()) == 1  # so that's what the person sees
-    await decide(database, run_id, clock.time, lambda state: answer(state, True))
+    await decide(database, run_id, clock.time, lambda state: answer(state, "a10", True))
     await work_for(1, database, clock, agent)
 
     events = await history(database, run_id)
     assert events[-1] == RunFinished(answer="You get your $8 back, and a new mug is on its way.")
-    assert events.count(PersonDecided(decision="happened")) == 1
+    assert events.count(PersonDecided(decision="happened", action_id="a10")) == 1
     settled = [event for event in events if isinstance(event, ActionSettled)]
     assert [event.outcome for event in settled] == ["happened"] * 11
     assert [event.result for event in settled[1::2]] == [
-        "One blue mug, delivered",
+        "One blue mug for $8.00, delivered",
         "Noted for order 1042",
-        "Refund r1: $8 for order 1042",
+        "Refund r1: $8.00 for order 1042",
         "Parcel p1: a new mug for order 1042",
         "A person looked, and it happened",
     ]

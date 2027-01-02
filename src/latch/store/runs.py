@@ -1,6 +1,6 @@
 """Saves runs and what happened in them."""
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Collection, Sequence
 from datetime import datetime, timedelta
 from uuid import UUID, uuid4
 
@@ -8,7 +8,7 @@ from psycopg import AsyncConnection
 
 from latch.core.events import Event, RunStarted, from_json, to_json
 from latch.core.state import RunState, Status, apply, fold
-from latch.store import actions
+from latch.store import actions, budgets
 
 LEASE = timedelta(seconds=30)  # how long a worker borrows a run, if nobody says otherwise
 
@@ -18,13 +18,14 @@ class LostLease(Exception):
 
 
 async def start(connection: AsyncConnection, started: RunStarted, now: datetime) -> UUID:
-    """Saves a new run with its first event, and returns the run's id."""
+    """Saves a new run with its first event and its budgets, and returns the run's id."""
     run_id = uuid4()
     async with connection.transaction():
         await connection.execute(
             "INSERT INTO runs (id, agent, status, wake_at) VALUES (%s, %s, 'ready', %s)",
             [run_id, started.agent, now],
         )
+        await budgets.create(connection, run_id, started.budgets)
         await append(connection, run_id, 0, started, "ready")  # nobody has claimed it yet
     return run_id
 
@@ -32,10 +33,10 @@ async def start(connection: AsyncConnection, started: RunStarted, now: datetime)
 async def append(
     connection: AsyncConnection, run_id: UUID, ticket: int, event: Event, status: Status
 ) -> int:
-    """Saves the event, its action and the run's new status, all or nothing.
+    """Saves the event, its action, its money and the run's new status, all or nothing.
 
-    Returns the event's number. Raises LostLease if another worker has the run, and WrongMove if
-    the action can't go there from where it is.
+    Returns the event's number. Raises LostLease if another worker has the run, WrongMove if the
+    action can't go there from where it is, and NotEnough if there's no money left for it.
     """
     async with connection.transaction():
         # Anyone else who wants a number for this run waits here until we're done.
@@ -68,9 +69,14 @@ async def history(connection: AsyncConnection, run_id: UUID) -> list[Event]:
 
 
 async def claim(
-    connection: AsyncConnection, now: datetime, lease: timedelta = LEASE
+    connection: AsyncConnection,
+    now: datetime,
+    lease: timedelta = LEASE,
+    agents: Collection[str] | None = None,
 ) -> tuple[UUID, str, int] | None:
     """Borrows the run that has waited longest. Returns its id, its agent and a ticket.
+
+    With a list of agents, it only takes a run of one of them.
 
     Two workers that ask at the same moment never get the same run. None means no run is ready.
     """
@@ -81,11 +87,12 @@ async def claim(
         "  WHERE status = 'ready'"  # there's something to do
         "  AND wake_at <= %(now)s"  # it isn't asleep
         "  AND (lease_ends_at IS NULL OR lease_ends_at <= %(now)s)"  # nobody has it
+        "  AND (%(agents)s::text[] IS NULL OR agent = ANY(%(agents)s))"
         "  ORDER BY wake_at LIMIT 1"
         "  FOR UPDATE SKIP LOCKED"  # don't wait for a run that someone is taking right now
         " )"
         " RETURNING id, agent, ticket",
-        {"now": now, "lease": lease},
+        {"now": now, "lease": lease, "agents": None if agents is None else list(agents)},
     )
     return await cursor.fetchone()
 

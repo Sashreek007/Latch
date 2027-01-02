@@ -295,6 +295,23 @@ async def waiting_run(database: AsyncConnection) -> tuple[UUID, int]:
     return run_id, claimed[2]
 
 
+async def test_claims_only_runs_of_these_agents(database: AsyncConnection) -> None:
+    for number, agent in enumerate(("refunds", "support", "emails")):
+        started = RunStarted(agent=agent, task="Help")
+        await start(database, started, after(number))
+    assert await claim(database, after(9), agents=[]) is None
+    assert await claim(database, after(9), agents=["support, emails", "Support"]) is None
+
+    async def names(*agents: str) -> list[str]:
+        found: list[str] = []
+        while claimed := await claim(database, after(9), agents=agents):
+            found.append(claimed[1])
+        return found
+
+    assert await names("emails", "support", "nobody") == ["support", "emails"]  # the oldest first
+    assert await names("refunds") == ["refunds"]
+
+
 async def test_only_the_first_person_counts(database: AsyncConnection) -> None:
     other, _ = await waiting_run(database)
     run_id, _ = await waiting_run(database)
@@ -304,7 +321,7 @@ async def test_only_the_first_person_counts(database: AsyncConnection) -> None:
         async with await another(database) as mine:
             await everyone.wait()  # so that they all begin at the same moment
             try:
-                await decide(mine, run_id, NOON, lambda state: answer(state, number % 2 == 0))
+                await decide(mine, run_id, NOON, lambda state: answer(state, "a1", number % 2 == 0))
             except NoQuestion as error:
                 return str(error)
             return number
@@ -312,15 +329,15 @@ async def test_only_the_first_person_counts(database: AsyncConnection) -> None:
     first, *late = sorted(await asyncio.gather(*(person(n) for n in range(6))), key=str)
     assert isinstance(first, int)
     assert late == ["Nobody has to find out anything for this run. It's ready."] * 5
-    decided = answer(fold([STARTED, *WAITING]), first % 2 == 0)
+    decided = answer(fold([STARTED, *WAITING]), "a1", first % 2 == 0)
     assert await history(database, run_id) == [STARTED, *WAITING, *decided]
     assert await history(database, other) == [STARTED, *WAITING]
 
 
 async def test_after_an_answer_the_run_is_ready_at_once(database: AsyncConnection) -> None:
     run_id, ticket = await waiting_run(database)
-    saved = await decide(database, run_id, after(1), lambda state: answer(state, True))
-    events = answer(fold([STARTED, *WAITING]), True)
+    saved = await decide(database, run_id, after(1), lambda state: answer(state, "a1", True))
+    events = answer(fold([STARTED, *WAITING]), "a1", True)
     assert saved == [(6, events[0]), (7, events[1])]
 
     await put_back(database, run_id, ticket, after(20))  # its old worker is a bit slow
@@ -334,9 +351,9 @@ async def test_a_wrong_answer_changes_nothing(database: AsyncConnection, run_id:
     claimed = await claim(database, NOON)
     assert claimed is not None
     with pytest.raises(NoQuestion):
-        await decide(database, run_id, after(99), lambda state: answer(state, True))
+        await decide(database, run_id, after(99), lambda state: answer(state, "a1", True))
     with pytest.raises(LookupError, match="There is no run"):
-        await decide(database, uuid4(), NOON, lambda state: answer(state, True))
+        await decide(database, uuid4(), NOON, lambda state: answer(state, "a1", True))
 
     await renew(database, run_id, claimed[2], NOON)  # the worker still has the run
     assert await overview(database, NOON) == [(run_id, "support", 1, "borrowed")]

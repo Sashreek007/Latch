@@ -18,10 +18,15 @@ from latch.core.events import (
     RunWaiting,
     TryFailed,
 )
+from latch.core.money import NOTHING
+from latch.store import budgets
 
 
 async def update(connection: AsyncConnection, run_id: UUID, event: Event) -> None:
-    """Brings the event's action up to date. Has to be in the transaction that saves the event."""
+    """Brings the event's action and its money up to date.
+
+    Has to be in the transaction that saves the event. Raises NotEnough if there's no money left.
+    """
     match event:
         case ActionPlanned(action_id=action_id, tool=tool):
             await connection.execute(
@@ -29,15 +34,25 @@ async def update(connection: AsyncConnection, run_id: UUID, event: Event) -> Non
                 " VALUES (%s, %s, %s, 'planned')",
                 [run_id, action_id, tool],
             )
-        case ActionSent(action_id=action_id):
+        case ActionSent(action_id=action_id, hold=hold):
             await move(connection, run_id, action_id, "sent")
-        case ActionSettled(action_id=action_id):
+            if hold is not None:
+                # If an earlier try has held money too, that may be gone. So it counts as spent.
+                await budgets.settle(connection, run_id, action_id, cost=None)
+                await budgets.hold(connection, run_id, action_id, hold.budget, hold.amount)
+        case ActionSettled(action_id=action_id, outcome=outcome, cost=cost):
             await move(connection, run_id, action_id, "settled")
-        case ActionUnsure(action_id=action_id):
+            if cost is None and outcome != "happened":
+                cost = NOTHING
+            await budgets.settle(connection, run_id, action_id, cost)
+        case ActionUnsure(action_id=action_id, cost=cost):
             await move(connection, run_id, action_id, "unsure")
-        case RunStarted() | RunFinished() | RunStopped():
-            pass
-        case TryFailed() | RunWaiting() | PersonDecided():
+            if cost is not None:  # otherwise it may have happened, so its money stays held
+                await budgets.settle(connection, run_id, action_id, cost)
+        case PersonDecided(budget=budget, added=added):
+            if budget is not None and added is not None:
+                await budgets.add(connection, run_id, budget, added)
+        case RunStarted() | RunFinished() | RunStopped() | TryFailed() | RunWaiting():
             pass
 
 

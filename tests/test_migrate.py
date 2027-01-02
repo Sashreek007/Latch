@@ -88,6 +88,10 @@ async def test_runs_from_before_get_their_actions_too(
         asks[1],
         ("halfway", "a2", "look_up_order", "planned"),
     ]
+
+    for file in FILES.glob("*.sql"):  # today's code needs the newer tables too
+        shutil.copy(file, files)
+    await migrate(connection)
     await append(connection, ids["halfway"], 0, found, "ready")  # and it can be finished
     assert (await actions())[3] == ("halfway", "a2", "look_up_order", "settled")
 
@@ -99,11 +103,9 @@ def test_the_command(connection: AsyncConnection, monkeypatch: pytest.MonkeyPatc
     first = CliRunner().invoke(app, ["migrate"])
     second = CliRunner().invoke(app, ["migrate"])
 
-    assert (
-        first.output
-        == "Ran 001_runs_and_events.sql\nRan 002_leases.sql\nRan 003_tickets.sql\n"
-        + "Ran 004_actions.sql\n"
-    )
+    names = sorted(file.name for file in FILES.glob("*.sql"))
+    assert names[0] == "001_runs_and_events.sql"
+    assert first.output.splitlines() == [f"Ran {name}" for name in names]
     assert second.output == "Nothing to do. The tables are up to date.\n"
 
 

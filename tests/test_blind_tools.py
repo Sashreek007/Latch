@@ -12,6 +12,7 @@ from examples.support import tools
 from examples.support.agent import emails
 from examples.support.tools import send_email
 from latch.core.events import (
+    MODEL,
     ActionPlanned,
     ActionSent,
     ActionSettled,
@@ -23,7 +24,8 @@ from latch.core.events import (
 )
 from latch.core.person import answer
 from latch.core.state import fold
-from latch.core.steps import MODEL, Answer, UseTool
+from latch.core.steps import Answer, UseTool
+from latch.models.model import Reply
 from latch.models.scripted import ScriptedModel
 from latch.store.runs import decide, history, start
 from latch.worker.loop import Agent
@@ -102,11 +104,10 @@ async def test_the_service_may_refuse(database: AsyncConnection, service: httpx.
 class AsksAgain(ScriptedModel):
     """A model that reads the results. If the email wasn't sent, it wants to send it again."""
 
-    async def ask(self, events: Sequence[Event]) -> UseTool | Answer:
+    async def ask(self, events: Sequence[Event]) -> Reply:
         last = fold(events)
-        return (
-            ANSWER if (last.last_tool, last.last_outcome) == ("send_email", "happened") else EMAIL
-        )
+        done = (last.last_tool, last.last_outcome) == ("send_email", "happened")
+        return Reply(ANSWER if done else EMAIL)
 
 
 @pytest.mark.parametrize("arrived", [True, False])
@@ -130,7 +131,7 @@ async def test_the_model_hears_what_the_person_found_out(
     await work_for(300, database, clock, agent)
     assert (await history(database, run_id))[-1] == WAITING
 
-    await decide(database, run_id, clock.time, lambda state: answer(state, arrived))
+    await decide(database, run_id, clock.time, lambda state: answer(state, "a2", arrived))
     await work_for(1, database, clock, agent)
     assert (await history(database, run_id))[-1] == RunFinished(answer=ANSWER.text)
     assert tries == ([1042] if arrived else [1042, 1042])
