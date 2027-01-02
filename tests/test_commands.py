@@ -213,9 +213,9 @@ async def test_waiting_lists_the_runs_that_need_a_person(database: AsyncConnecti
         f"{stopped}  circles       It wasn't finished after 50 steps",
         f"  To try again:   latch continue {stopped}",
         f"{waiting}  emails        Nobody knows if send_email happened",
-        "  send_email {'order': 1042}",
-        f"  Find out, then: latch answer {waiting} happened",
-        f"              or: latch answer {waiting} did-not-happen",
+        "  a1  send_email {'order': 1042}",
+        f"  Find out, then: latch answer {waiting} a1 happened",
+        f"              or: latch answer {waiting} a1 did-not-happen",
         "2 of 4 need a person",
     ]
 
@@ -269,20 +269,56 @@ async def test_a_person_can_answer(
     database: AsyncConnection, word: str, outcome: str, looked: str
 ) -> None:
     run_id = str(await add_run(database, *EMAIL, NOBODY_KNOWS))
-    saved = (await asyncio.to_thread(latch, "answer", run_id, word)).output.splitlines()
+    saved = (await asyncio.to_thread(latch, "answer", run_id, "a1", word)).output.splitlines()
     assert saved == [
-        f"  6  person_decided  {outcome}",
+        f"  6  person_decided  {outcome} a1",
         f"  7  action_settled  {outcome}: {f'A person looked, and {looked}'!r}",
     ]
     assert (await asyncio.to_thread(latch, "show", run_id)).output.splitlines()[5:] == saved
 
-    again = await asyncio.to_thread(latch, "answer", run_id, word)
+    again = await asyncio.to_thread(latch, "answer", run_id, "a1", word)
     assert again.exit_code == 1
     assert again.stderr == "Nobody has to find out anything for this run. It's ready.\n"
     nobody = str(uuid4())
-    unknown = await asyncio.to_thread(latch, "answer", nobody, word)
+    unknown = await asyncio.to_thread(latch, "answer", nobody, "a1", word)
     assert (unknown.exit_code, unknown.stderr) == (1, f"There is no run {nobody}\n")
-    assert (await asyncio.to_thread(latch, "answer", run_id, "maybe")).exit_code == 2
+    assert (await asyncio.to_thread(latch, "answer", run_id, "a1", "maybe")).exit_code == 2
+
+
+REFUND = ActionPlanned(action_id="a1", tool="refund", arguments={"amount": "220.00"})
+NEEDS_YES = RunWaiting(reason="Above $50.00", approve="9f3a")
+
+
+async def test_a_person_can_approve_or_refuse(database: AsyncConnection) -> None:
+    yes = await add_run(database, REFUND, NEEDS_YES, agent="refunds")
+    no = await add_run(database, REFUND, NEEDS_YES, agent="refunds")
+    assert (await asyncio.to_thread(latch, "waiting")).output.splitlines() == [
+        f"{yes}  refunds       Above $50.00",
+        "  a1  refund {'amount': '220.00'}",
+        f"  To say yes:     latch approve {yes} a1",
+        f"  To say no:      latch refuse {yes} a1",
+        f"{no}  refunds       Above $50.00",
+        "  a1  refund {'amount': '220.00'}",
+        f"  To say yes:     latch approve {no} a1",
+        f"  To say no:      latch refuse {no} a1",
+        "2 of 2 need a person",
+    ]
+    for word in ("approve", "refuse"):
+        wrong = await asyncio.to_thread(latch, word, str(yes), "a2")
+        problem = "This run doesn't wait with a2. Look again: latch waiting\n"
+        assert (wrong.exit_code, wrong.stderr) == (1, problem)
+
+    saved = (await asyncio.to_thread(latch, "approve", str(yes), "a1")).output
+    assert saved == "  4  person_decided  approved a1\n"
+    saved = (await asyncio.to_thread(latch, "refuse", str(no), "a1")).output
+    assert saved.splitlines() == [
+        "  4  person_decided  refused a1",
+        "  5  action_settled  refused: 'A person looked at it and said no. Nothing was sent.'",
+    ]
+    for word in ("approve", "refuse"):  # somebody else was faster
+        again = await asyncio.to_thread(latch, word, str(yes), "a1")
+        problem = "This run doesn't wait for a yes. It's ready.\n"
+        assert (again.exit_code, again.stderr) == (1, problem)
 
 
 async def test_a_person_can_let_a_run_go_on(database: AsyncConnection) -> None:

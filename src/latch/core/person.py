@@ -20,17 +20,43 @@ def can_answer(state: RunState) -> bool:
     return state.status == "waiting" and state.action_status == "unsure"
 
 
-def answer(state: RunState, happened: bool) -> list[Event]:
+def answer(state: RunState, action_id: str, happened: bool) -> list[Event]:
     """Settles the last action. The model is told, and decides what to do next."""
-    if state.open_action is None or not can_answer(state):
+    if not can_answer(state):
         raise NoQuestion(f"Nobody has to find out anything for this run. It's {state.status}.")
+    check_name(state, action_id)
     decision = "happened" if happened else "did_not_happen"
     result = "A person looked, and it " + ("happened" if happened else "didn't happen")
-    action_id = state.open_action.action_id
     return [
-        PersonDecided(decision=decision),
+        PersonDecided(decision=decision, action_id=action_id),
         ActionSettled(action_id=action_id, outcome=decision, result=result),
     ]
+
+
+def approve(state: RunState, action_id: str) -> list[Event]:
+    """Says yes to exactly the action that the run waits with."""
+    if state.approve is None:
+        raise NoQuestion(f"This run doesn't wait for a yes. It's {state.status}.")
+    check_name(state, action_id)
+    return [PersonDecided(decision="approved", action_id=action_id, fingerprint=state.approve)]
+
+
+def refuse(state: RunState, action_id: str) -> list[Event]:
+    """Says no. The model is told, and decides what to do next."""
+    if state.approve is None:
+        raise NoQuestion(f"This run doesn't wait for a yes. It's {state.status}.")
+    check_name(state, action_id)
+    result = "A person looked at it and said no. Nothing was sent."
+    return [
+        PersonDecided(decision="refused", action_id=action_id),
+        ActionSettled(action_id=action_id, outcome="refused", result=result),
+    ]
+
+
+def check_name(state: RunState, action_id: str) -> None:
+    """Somebody else may have been faster, and now the run waits with an action they didn't see."""
+    if state.open_action is None or state.open_action.action_id != action_id:
+        raise NoQuestion(f"This run doesn't wait with {action_id}. Look again: latch waiting")
 
 
 def can_go_on(state: RunState) -> bool:
@@ -44,6 +70,8 @@ def go_on(state: RunState, add: Money | None = None) -> list[Event]:
     """Gives the run eight more tries, 50 more steps, and maybe more money."""
     if can_answer(state) and state.open_action is not None and not can_go_on(state):
         raise NoQuestion(f"First, somebody has to find out if {state.open_action.tool} happened.")
+    if state.approve is not None and state.open_action is not None:
+        raise NoQuestion(f"First, somebody has to approve or refuse {state.open_action.tool}.")
     if not can_go_on(state):
         raise NoQuestion(f"This run doesn't have to be continued. It's {state.status}.")
     if add is None:

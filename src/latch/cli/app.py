@@ -30,7 +30,15 @@ from latch.core.events import (
     TryFailed,
 )
 from latch.core.money import Money, in_dollars, usd
-from latch.core.person import NoQuestion, answer, can_answer, can_go_on, go_on
+from latch.core.person import (
+    NoQuestion,
+    answer,
+    approve,
+    can_answer,
+    can_go_on,
+    go_on,
+    refuse,
+)
 from latch.core.state import RunState, fold
 from latch.store import budgets
 from latch.store.clock import PostgresClock
@@ -207,10 +215,14 @@ def list_runs_that_need_a_person() -> None:
                 state = fold(events)
                 action = state.open_action
                 if action is not None:
-                    typer.echo(f"  {action.tool} {action.arguments}")
-                if can_answer(state):
-                    typer.echo(f"  Find out, then: latch answer {run_id} happened")
-                    typer.echo(f"              or: latch answer {run_id} did-not-happen")
+                    name = action.action_id
+                    typer.echo(f"  {name}  {action.tool} {action.arguments}")
+                    if state.approve is not None:
+                        typer.echo(f"  To say yes:     latch approve {run_id} {name}")
+                        typer.echo(f"  To say no:      latch refuse {run_id} {name}")
+                    if can_answer(state):
+                        typer.echo(f"  Find out, then: latch answer {run_id} {name} happened")
+                        typer.echo(f"              or: latch answer {run_id} {name} did-not-happen")
                 if state.empty is not None and state.empty.shared:
                     typer.echo(f"  For all runs:   latch budget {state.empty.name} DOLLARS")
                 if state.empty is not None and not state.empty.shared:
@@ -228,9 +240,21 @@ class Answer(StrEnum):
 
 
 @app.command("answer")
-def answer_a_run(run_id: UUID, what: Answer) -> None:
-    """Say if the run's last action happened, after you've found out. Then the run goes on."""
-    help_a_run(run_id, lambda state: answer(state, what is Answer.happened))
+def answer_a_run(run_id: UUID, action: str, what: Answer) -> None:
+    """Say if an action happened, after you've found out. Then the run goes on."""
+    help_a_run(run_id, lambda state: answer(state, action, what is Answer.happened))
+
+
+@app.command("approve")
+def approve_an_action(run_id: UUID, action: str) -> None:
+    """Say yes to exactly this action. Then it's sent."""
+    help_a_run(run_id, lambda state: approve(state, action))
+
+
+@app.command("refuse")
+def refuse_an_action(run_id: UUID, action: str) -> None:
+    """Say no to this action. It isn't sent, and the model is told."""
+    help_a_run(run_id, lambda state: refuse(state, action))
 
 
 @app.command("continue")
@@ -349,8 +373,8 @@ def describe(number: int, event: Event) -> str:
             text = reason
         case PersonDecided(budget=str(budget), added=int(added)):
             text = f"go_on with ${in_dollars(Money(added))} more for {budget}"
-        case PersonDecided(decision=decision):
-            text = decision
+        case PersonDecided(decision=decision, action_id=action_id):
+            text = f"{decision} {action_id}" if action_id else decision
         case RunFinished(answer=answer):
             text = f"{answer!r}"
     return f"{number:3}  {event.type:14}  {text}".rstrip()

@@ -8,7 +8,7 @@ import httpx
 from psycopg import AsyncConnection
 
 from latch.core.actions import DidNotHappen, Found, NotFound, Refused, TryLater
-from latch.core.money import Money, in_dollars
+from latch.core.money import Money, in_dollars, usd
 from latch.tools.tool import tool
 
 ORDERS = {
@@ -57,7 +57,7 @@ async def add_note(connection: AsyncConnection, order: int, text: str) -> str:
 
 
 # The service remembers keys for 24 hours. An hour less, so that no try arrives too late.
-@tool(kind="keyed", key_lifetime=timedelta(hours=23), spends="refunds")
+@tool(kind="keyed", key_lifetime=timedelta(hours=23), spends="refunds", ask_above=usd("50"))
 async def refund(key: str, order: int, amount: Money) -> str:
     """Give a customer their money back."""
     asked = {"order": order, "amount": in_dollars(amount)}

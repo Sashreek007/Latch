@@ -73,12 +73,12 @@ async def test_everything_happens_once(
     assert (await history(database, run_id))[-1] == RunWaiting(reason=reason)
 
     assert len(services["EMAILS"].get("/").json()) == 1  # so that's what the person sees
-    await decide(database, run_id, clock.time, lambda state: answer(state, True))
+    await decide(database, run_id, clock.time, lambda state: answer(state, "a10", True))
     await work_for(1, database, clock, agent)
 
     events = await history(database, run_id)
     assert events[-1] == RunFinished(answer="You get your $8 back, and a new mug is on its way.")
-    assert events.count(PersonDecided(decision="happened")) == 1
+    assert events.count(PersonDecided(decision="happened", action_id="a10")) == 1
     settled = [event for event in events if isinstance(event, ActionSettled)]
     assert [event.outcome for event in settled] == ["happened"] * 11
     assert [event.result for event in settled[1::2]] == [

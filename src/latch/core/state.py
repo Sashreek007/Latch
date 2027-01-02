@@ -46,6 +46,8 @@ class RunState:
     last_problem: str | None = None  # why the last one failed
     trouble: str | None = None  # a person has to see this before the next step
     empty: EmptyBudget | None = None  # the run waits because this has run out
+    approve: str | None = None  # the run waits for a yes to the action with this fingerprint
+    approved: str | None = None  # the action with this fingerprint got a yes
 
 
 def apply(state: RunState, event: Event) -> RunState:
@@ -55,7 +57,12 @@ def apply(state: RunState, event: Event) -> RunState:
             return replace(state, status="ready")
         case ActionPlanned():
             return replace(
-                state, open_action=event, action_status="planned", failed_tries=0, held=None
+                state,
+                open_action=event,
+                action_status="planned",
+                failed_tries=0,
+                held=None,
+                approved=None,  # a yes was only for the action before
             )
         case ActionSent(key_until=key_until, certain_at=certain_at, hold=hold):
             return replace(
@@ -89,9 +96,9 @@ def apply(state: RunState, event: Event) -> RunState:
                 failed_tries=0,
                 trouble=trouble,
             )
-        case RunWaiting(empty=empty):
-            return replace(state, status="waiting", empty=empty)
-        case PersonDecided():
+        case RunWaiting(empty=empty, approve=approve):
+            return replace(state, status="waiting", empty=empty, approve=approve)
+        case PersonDecided(fingerprint=fingerprint):
             return replace(
                 state,
                 status="ready",
@@ -99,6 +106,8 @@ def apply(state: RunState, event: Event) -> RunState:
                 steps_before=state.steps,
                 trouble=None,
                 empty=None,
+                approve=None,
+                approved=fingerprint or state.approved,  # other decisions don't undo a yes
             )
         case RunFinished():
             return replace(state, status="done")

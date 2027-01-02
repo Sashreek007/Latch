@@ -26,6 +26,7 @@ from latch.core.events import (
     RunWaiting,
     TryFailed,
 )
+from latch.core.fingerprint import fingerprint
 from latch.core.money import NOTHING, Money
 from latch.core.retry import pause
 from latch.core.settle import AskPerson, LookUp, SendAgain, WaitUntil, settle
@@ -260,6 +261,15 @@ async def do(
                 # It wasn't found, and it can't arrive any more. So go on, and send it again.
             case AskPerson(reason):
                 return await turn.save(state, RunWaiting(reason=reason))
+
+    why = tool.needs_yes(arguments)
+    exactly = fingerprint(tool.name, arguments)  # of what's really going to be sent
+    if why is not None and state.approved != exactly:
+        if unsure:  # an earlier try may have happened, so a no would come too late
+            raise StillUnsure(f"It can't be sent again. {why}")
+        if state.approved is not None:
+            why = f"It's not what was approved any more. {why}"
+        return await turn.save(state, RunWaiting(reason=why, approve=exactly))
 
     # A later try doesn't need more money. The action happens once at most, so it costs that once.
     # Only a tool that reads may happen twice, so that one has to pay for each try.

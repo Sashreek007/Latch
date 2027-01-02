@@ -131,7 +131,7 @@ async def test_the_model_hears_what_the_person_found_out(
     await work_for(300, database, clock, agent)
     assert (await history(database, run_id))[-1] == WAITING
 
-    await decide(database, run_id, clock.time, lambda state: answer(state, arrived))
+    await decide(database, run_id, clock.time, lambda state: answer(state, "a2", arrived))
     await work_for(1, database, clock, agent)
     assert (await history(database, run_id))[-1] == RunFinished(answer=ANSWER.text)
     assert tries == ([1042] if arrived else [1042, 1042])

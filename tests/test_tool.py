@@ -9,7 +9,7 @@ from pydantic import JsonValue
 
 from latch.core.actions import Found, NotFound
 from latch.core.events import Hold
-from latch.core.money import Money, usd
+from latch.core.money import NOTHING, Money, usd
 from latch.tools.tool import Tool, WrongRequest, find, tool
 
 
@@ -259,9 +259,24 @@ def test_a_tool_says_what_it_costs() -> None:
     assert give.cost(give.check({"order": 1042, "amount": "8.50"})) is None
 
 
+def test_a_tool_says_when_it_needs_a_yes() -> None:
+    careful = tool(kind="blind", ask_above=usd("50"))(give_one)
+    fine = careful.check({"order": 1042, "amount": "50.00"})
+    assert careful.needs_yes(fine) is None
+    reason = "give_one is about $50.01. Above $50.00, a person has to say yes"
+    above = careful.check({"order": 1042, "amount": "50.01"})
+    assert careful.needs_yes(above) == reason
+    assert tool(kind="blind", spends="tips")(give_one).needs_yes({"amount": usd("999")}) is None
+    always = tool(kind="blind", ask_above=NOTHING)(give_one)
+    assert always.needs_yes(fine) is not None
+
+
 def test_what_a_tool_costs_has_to_be_clear() -> None:
     for function in (give.function, count_mugs.function):  # two amounts, and none
-        problem = f"{function.__name__} spends 'tips', so it needs one argument with Money"
+        needs = "so it needs one argument with Money"
+        with pytest.raises(ValueError, match=f"{function.__name__} has ask_above=..., {needs}"):
+            tool(kind="blind", ask_above=usd("50"))(function)
+        problem = f"{function.__name__} has spends=..., {needs}"
         with pytest.raises(ValueError, match=problem):
             tool(kind="blind", spends="tips")(function)
 
