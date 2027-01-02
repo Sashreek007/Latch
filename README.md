@@ -48,6 +48,8 @@ curl -X POST http://127.0.0.1:8001/lose-next-reply
 curl http://127.0.0.1:8001   # what the service really did
 ```
 
+With `/take-a-break` at the end, the service is too busy for 30 seconds, and it says so. Then Latch comes back after that, and not after a second. Each tool also has a time limit, which is 10 minutes if it doesn't say anything else.
+
 The fourth example sends a new mug with a pretend warehouse. It would ship two mugs for two requests, so Latch has to ask it. Make the next request 30 seconds late, and see that Latch doesn't ask too early:
 
 ```bash
