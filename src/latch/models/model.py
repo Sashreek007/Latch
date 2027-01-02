@@ -6,7 +6,7 @@ from datetime import timedelta
 from typing import Protocol
 
 from latch.core.actions import TryLater
-from latch.core.events import Event
+from latch.core.events import Arguments, Event
 from latch.core.money import Money
 from latch.core.steps import Answer, UseTool
 
@@ -22,6 +22,7 @@ class NoAnswer:
 class Reply:
     step: UseTool | Answer | NoAnswer  # what the model wants to do next
     cost: Money | None = None  # None means as much as we expected
+    whole: Arguments | None = None  # the reply in the model's own format. It's saved like this.
 
 
 class NotBilled(TryLater):

@@ -83,9 +83,10 @@ async def test_a_new_run_gets_the_budgets_of_its_agent(
 
     cursor = await database.execute("SELECT run_id, name, most FROM budgets")
     assert await cursor.fetchall() == [(UUID(with_one), "refunds", 300_000_000)]
-    [started] = await history(database, UUID(with_one))
-    assert started == RunStarted(agent="refunds", task=TASK, budgets={"refunds": usd("300")})
-    assert await history(database, UUID(without)) == [RunStarted(agent="support", task=TASK)]
+    for run_id, budgets in ((with_one, {"refunds": usd("300")}), (without, {})):
+        [started] = await history(database, UUID(run_id))
+        assert isinstance(started, RunStarted)
+        assert started.budgets == budgets
 
 
 async def test_show_says_how_much_is_held_and_spent(database: AsyncConnection) -> None:
@@ -140,6 +141,18 @@ async def test_shows_what_a_run_may_spend(database: AsyncConnection) -> None:
     ]
     nobody = await asyncio.to_thread(latch, "budgets", str(UUID(int=1)))
     assert (nobody.exit_code, nobody.stderr) == (1, f"There is no run {UUID(int=1)}\n")
+
+
+async def test_a_new_run_keeps_what_its_model_is_told(database: AsyncConnection) -> None:
+    run_id = (await asyncio.to_thread(latch, "start", "thrifty", TASK)).output.strip()
+    [started] = await history(database, UUID(run_id))
+
+    assert isinstance(started, RunStarted)
+    assert started.instructions == "Use as few words as you can."
+    [tool] = started.tools
+    assert tool.name == "look_up_order"
+    assert tool.description == "Say what was ordered, and where it is now."
+    assert tool.arguments["required"] == ["order"]
 
 
 def test_runs_lists_every_run() -> None:

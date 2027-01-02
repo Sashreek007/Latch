@@ -21,6 +21,7 @@ from latch.core.events import (
     Event,
     Hold,
     RunFinished,
+    RunStarted,
     RunStopped,
     RunWaiting,
     TryFailed,
@@ -48,12 +49,23 @@ class Agent:
     model: Model
     tools: Sequence[Tool]
     budgets: Mapping[str, Money] = field(default_factory=dict[str, Money])  # for each run
+    instructions: str = ""  # who the model is, and how it should behave
 
     def __post_init__(self) -> None:
         names = [tool.name for tool in self.tools]
         for name in names:
             if names.count(name) > 1:
                 raise ValueError(f"The agent {self.name!r} has two tools called {name!r}")
+
+    def new_run(self, task: str) -> RunStarted:
+        """The first event of a run."""
+        return RunStarted(
+            agent=self.name,
+            task=task,
+            budgets=dict(self.budgets),
+            instructions=self.instructions,
+            tools=[tool.describe() for tool in self.tools],
+        )
 
 
 @dataclass(frozen=True)
@@ -288,10 +300,10 @@ async def ask(
         outcome, result = "refused", reply.step.reason
     else:
         outcome, result = "happened", reply.step.model_dump_json()
-    await turn.save(
-        state,
-        ActionSettled(action_id=action_id, outcome=outcome, result=result, cost=reply.cost),
+    answered = ActionSettled(
+        action_id=action_id, outcome=outcome, result=result, cost=reply.cost, reply=reply.whole
     )
+    await turn.save(state, answered)
 
 
 async def within[T](limit: timedelta, call: Awaitable[T]) -> T:

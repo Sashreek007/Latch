@@ -8,10 +8,10 @@ from datetime import timedelta
 from typing import Annotated, Any, get_args
 
 from psycopg import AsyncConnection
-from pydantic import AfterValidator, BaseModel, ValidationError, create_model
+from pydantic import AfterValidator, BaseModel, Field, ValidationError, create_model
 
 from latch.core.actions import Found, NotFound
-from latch.core.events import MODEL, Arguments, Hold
+from latch.core.events import MODEL, Arguments, Hold, ToolDescription
 from latch.core.money import Money, usd
 from latch.core.settle import Kind
 
@@ -25,7 +25,7 @@ FIRST: dict[Kind, tuple[str, type]] = {
 TIME_LIMIT = timedelta(minutes=10)  # if a tool doesn't say anything else
 
 # The model writes an amount as text, like "8.50". The function gets it as Money.
-DOLLARS = Annotated[str, AfterValidator(usd)]
+DOLLARS = Annotated[str, AfterValidator(usd), Field(description='US dollars, like "8.50"')]
 
 type Lookup = Callable[..., Awaitable[Found | NotFound]]
 
@@ -51,6 +51,10 @@ class Tool:
     def __call__(self, *args: Any, **kwargs: Any) -> Awaitable[str]:
         """Makes `refund(1042)` work, as if it was still a function."""
         return self.function(*args, **kwargs)
+
+    def describe(self) -> ToolDescription:
+        schema = self.arguments.model_json_schema()
+        return ToolDescription(name=self.name, description=self.description, arguments=schema)
 
     def check(self, arguments: Arguments) -> dict[str, Any]:
         """The arguments with the function's own types, or a WrongRequest if they don't fit."""

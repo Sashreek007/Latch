@@ -16,6 +16,7 @@ from latch.core.events import (
     RunStarted,
     RunStopped,
     RunWaiting,
+    ToolDescription,
     TryFailed,
     from_json,
     to_json,
@@ -25,6 +26,16 @@ from latch.core.money import Money
 STARTED = RunStarted(agent="support", task="My mug arrived broken")
 EVENTS = [
     STARTED,
+    STARTED.model_copy(
+        update={
+            "instructions": "Be kind",
+            "tools": [
+                ToolDescription(
+                    name="look", description="", arguments={"properties": {"order": {"min": 1}}}
+                )
+            ],
+        }
+    ),
     ActionPlanned(action_id="a1", tool="look_up_order", arguments={"order": 1042}),
     ActionPlanned(action_id="a2", tool="odd", arguments={"a": [1.5, None, {"b": True}]}),
     ActionSent(action_id="a1"),
@@ -89,7 +100,7 @@ def test_odd_characters_are_replaced_in_arguments_too(odd: str) -> None:
 
 def test_an_old_event_still_works() -> None:
     old = '{"type": "run_started", "agent": "support", "task": "My mug arrived broken"}'
-    assert from_json(old) == STARTED
+    assert from_json(old) == STARTED  # without instructions, tools and budgets
     old = '{"type": "action_settled", "action_id": "a1", "outcome": "happened", "result": "Hi"}'
     assert from_json(old) == ActionSettled(action_id="a1", outcome="happened", result="Hi")
     old = '{"type": "run_waiting", "reason": "It failed 8 times"}'
