@@ -29,7 +29,7 @@ LINES = """\
   4  action_settled  happened: '{"type":"use_tool","tool":"look_up_order","arguments":{"order":1042}}'
   5  action_planned  look_up_order {'order': 1042}
   6  action_sent
-  7  action_settled  happened: 'One blue mug, delivered'
+  7  action_settled  happened: 'One blue mug for $8.00, delivered'
   8  action_planned  model {}
   9  action_sent
  10  action_settled  happened: '{"type":"answer","text":"Order 1042 is one blue mug, and it was delivered."}'

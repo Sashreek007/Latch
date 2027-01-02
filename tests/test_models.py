@@ -24,7 +24,7 @@ EVENTS: list[Event] = [
     ASK,
     ActionSettled(action_id="a1", outcome="happened", result=LOOK_UP.model_dump_json()),
     ActionPlanned(action_id="a2", tool="look_up_order", arguments={"order": 1042}),
-    ActionSettled(action_id="a2", outcome="happened", result="One blue mug, delivered"),
+    ActionSettled(action_id="a2", outcome="happened", result="One blue mug for $8.00, delivered"),
     ActionPlanned(action_id="a3", tool=MODEL, arguments={}),
 ]
 

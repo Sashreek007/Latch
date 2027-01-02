@@ -300,10 +300,10 @@ async def ask(
         outcome, result = "refused", reply.step.reason
     else:
         outcome, result = "happened", reply.step.model_dump_json()
-    await turn.save(
-        state,
-        ActionSettled(action_id=action_id, outcome=outcome, result=result, cost=reply.cost),
+    answered = ActionSettled(
+        action_id=action_id, outcome=outcome, result=result, cost=reply.cost, reply=reply.whole
     )
+    await turn.save(state, answered)
 
 
 async def within[T](limit: timedelta, call: Awaitable[T]) -> T:

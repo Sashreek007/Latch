@@ -50,7 +50,7 @@ WHOLE_RUN: list[Event] = [
     ActionSettled(action_id="a1", outcome="happened", result=LOOK_UP.model_dump_json()),
     ActionPlanned(action_id="a2", tool="look_up_order", arguments={"order": 1042}),
     ActionSent(action_id="a2"),
-    ActionSettled(action_id="a2", outcome="happened", result="One blue mug, delivered"),
+    ActionSettled(action_id="a2", outcome="happened", result="One blue mug for $8.00, delivered"),
     ActionPlanned(action_id="a3", tool=MODEL, arguments={}),
     ActionSent(action_id="a3"),
     ActionSettled(action_id="a3", outcome="happened", result=ANSWER.model_dump_json()),
@@ -140,9 +140,9 @@ async def test_each_tool_is_found_by_its_name(database: AsyncConnection) -> None
     events = await history(database, run_id)
     results = [event.result for event in events if isinstance(event, ActionSettled)]
     assert results[1::2] == [  # every second one is from a tool, the others are from the model
-        "One blue mug, delivered",
+        "One blue mug for $8.00, delivered",
         "12 mugs in 2027",
-        "One blue mug, delivered",
+        "One blue mug for $8.00, delivered",
     ]
 
 

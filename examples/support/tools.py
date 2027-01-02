@@ -12,8 +12,9 @@ from latch.core.money import Money, in_dollars
 from latch.tools.tool import tool
 
 ORDERS = {
-    1042: "One blue mug, delivered",
-    1043: "Two green mugs, on their way",
+    1042: "One blue mug for $8.00, delivered",
+    1043: "Two green mugs for $15.00, on their way",
+    1044: "20 mugs with a company's name for $220.00, delivered",
 }
 
 # Each of these is a program of its own. They're in examples/services.

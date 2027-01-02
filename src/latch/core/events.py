@@ -94,6 +94,7 @@ class ActionSettled(BaseModel, frozen=True, extra="forbid"):
     outcome: Outcome
     result: Text
     cost: Money | None = None  # None means what was held for it, if it happened
+    reply: Arguments | None = None  # the model's whole reply, in its own format
 
 
 class ActionUnsure(BaseModel, frozen=True, extra="forbid"):
