@@ -1,5 +1,6 @@
 """The pretend services. Each test starts its own, on a port that's free."""
 
+import time
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 
@@ -7,6 +8,7 @@ import httpx
 import pytest
 
 from examples.services.payments import Payments
+from examples.services.warehouse import Warehouse
 from tests.helpers import running
 
 
@@ -71,3 +73,50 @@ def test_many_at_the_same_moment_are_one_refund(payments: httpx.Client) -> None:
         tries = [threads.submit(refund, payments, "k1", order=1042) for _ in range(30)]
     assert [each.result().json()["id"] for each in tries] == ["r1"] * 30
     assert len(payments.get("/").json()) == 1
+
+
+@pytest.fixture
+def warehouse(monkeypatch: pytest.MonkeyPatch) -> Iterator[httpx.Client]:
+    monkeypatch.setattr(Warehouse, "delay", 0.5)
+    with running(Warehouse(port=0)) as client:
+        yield client
+
+
+def ship(warehouse: httpx.Client, reference: str, order: int = 1042) -> httpx.Response:
+    return warehouse.post("/shipments", json={"order": order, "reference": reference})
+
+
+def test_the_warehouse_ships_twice_if_you_ask_twice(warehouse: httpx.Client) -> None:
+    assert ship(warehouse, "a", order=1043).json() == {"id": "p1", "order": 1043, "reference": "a"}
+    assert ship(warehouse, "b").json()["id"] == "p2"
+    assert ship(warehouse, "b").json()["id"] == "p3"
+    no = ship(warehouse, "c", order=1044)
+    assert (no.status_code, no.json()["error"]) == (409, "The mug of order 1044 is sold out")
+
+
+def test_the_warehouse_can_be_asked(warehouse: httpx.Client) -> None:
+    for reference, order in (("a", 1043), ("b", 1042), ("c", 1042)):
+        ship(warehouse, reference, order)
+
+    def found(question: str) -> list[str]:
+        return [parcel["id"] for parcel in warehouse.get(question).json()]
+
+    assert found("/") == ["p1", "p2", "p3"]
+    assert found("/?reference=b") == ["p2"]
+    assert found("/?order=1042") == ["p2", "p3"]
+    assert found("/?reference=b&order=1043") == found("/?reference=d") == found("/?mug=blue") == []
+
+
+def test_a_slow_request_arrives_when_nobody_waits_any_more(warehouse: httpx.Client) -> None:
+    warehouse.timeout = 0.2
+    assert "0.5 seconds" in warehouse.post("/delay-next-request").json()
+    with pytest.raises(httpx.ReadTimeout):
+        ship(warehouse, "a")
+
+    assert ship(warehouse, "b").json()["id"] == "p1"  # the others aren't late
+    assert warehouse.get("/?reference=a").json() == []  # not yet
+    for _ in range(100):
+        if warehouse.get("/?reference=a").json():
+            break
+        time.sleep(0.02)
+    assert [parcel["reference"] for parcel in warehouse.get("/").json()] == ["b", "a"]
