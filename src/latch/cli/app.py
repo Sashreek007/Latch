@@ -285,8 +285,10 @@ def describe(number: int, event: Event) -> str:
             text = f"holds ${in_dollars(amount)} of {budget}"
         case ActionSent():
             text = ""
-        case ActionSettled(outcome=outcome, result=result):
+        case ActionSettled(outcome=outcome, result=result, cost=cost):
             text = f"{outcome}: {result!r}"
+            if cost is not None:
+                text += f" for ${in_dollars(cost)}"
         case ActionUnsure(reason=reason) | TryFailed(reason=reason):
             text = reason
         case RunWaiting(reason=reason) | RunStopped(reason=reason):

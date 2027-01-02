@@ -24,7 +24,7 @@ from latch.core.events import (
     RunWaiting,
     TryFailed,
 )
-from latch.core.money import Money
+from latch.core.money import NOTHING, Money
 from latch.core.retry import pause
 from latch.core.settle import AskPerson, LookUp, SendAgain, WaitUntil, settle
 from latch.core.state import RunState, apply, fold
@@ -32,7 +32,7 @@ from latch.core.steps import MODEL, Do, Doubt, Finish, Plan, Stop, Wait, next_st
 from latch.models.scripted import ScriptedModel
 from latch.store.clock import Clock
 from latch.store.runs import LostLease, append, claim, history, lock, put_back, renew
-from latch.tools.tool import Tool, WrongRequest, find, read_arguments
+from latch.tools.tool import Tool, WrongRequest, find
 
 LOOK_AGAIN = 1  # seconds, when there was nothing to claim
 LOOK_LATER = timedelta(minutes=1)  # when a run has an error that can't even be saved
@@ -215,9 +215,10 @@ async def do(
     If an earlier try may still arrive, this does nothing and returns when that's over.
     """
     action_id = action.action_id
+    if action.tool == MODEL:
+        return await ask(turn, agent.model, events, state, action_id)
     try:
-        tools = [as_tool(agent.model, events)] if action.tool == MODEL else agent.tools
-        tool = find(tools, action.tool)
+        tool = find(agent.tools, action.tool)
         arguments = tool.check(action.arguments)
     except WrongRequest as problem:
         if unsure:  # somebody changed the tool after it was sent
@@ -243,7 +244,8 @@ async def do(
                 return await turn.save(state, RunWaiting(reason=reason))
 
     # A later try doesn't need more money. The action happens once at most, so it costs that once.
-    hold = None if unsure else tool.cost(arguments)
+    # Only a tool that reads may happen twice, so that one has to pay for each try.
+    hold = tool.cost(arguments) if tool.kind == "read" or not unsure else None
 
     call = partial(tool, **arguments)
     try:
@@ -254,13 +256,31 @@ async def do(
         else:
             await do_outside(turn, state, action_id, tool, hold, call)
     except (DidNotHappen, Refused) as no:  # the model decides what to do next
-        outcome = "refused" if isinstance(no, Refused) else "did_not_happen"
-        await turn.save(state, ActionSettled(action_id=action_id, outcome=outcome, result=str(no)))
+        await turn.save(state, said_no(action_id, no))
     return None
 
 
-def happened(action_id: str, result: object) -> ActionSettled:
-    return ActionSettled(action_id=action_id, outcome="happened", result=str(result))
+async def ask(
+    turn: Turn, model: ScriptedModel, events: Sequence[Event], state: RunState, action_id: str
+) -> None:
+    """Asking twice does no harm, but each try can be billed. So each one holds its own money."""
+    most = await model.most_it_can_cost(events)
+    hold = Hold(budget=MODEL, amount=most) if most > NOTHING else None
+    await turn.save(state, ActionSent(action_id=action_id, hold=hold))
+    try:
+        reply = await model.ask(events)
+    except (DidNotHappen, Refused) as no:
+        return await turn.save(state, said_no(action_id, no))
+    await turn.save(state, happened(action_id, reply.step.model_dump_json(), reply.cost))
+
+
+def happened(action_id: str, result: object, cost: Money | None = None) -> ActionSettled:
+    return ActionSettled(action_id=action_id, outcome="happened", result=str(result), cost=cost)
+
+
+def said_no(action_id: str, no: DidNotHappen | Refused) -> ActionSettled:
+    outcome = "refused" if isinstance(no, Refused) else "did_not_happen"
+    return ActionSettled(action_id=action_id, outcome=outcome, result=str(no))
 
 
 async def do_here(
@@ -307,13 +327,3 @@ async def do_outside(
             raise StillUnsure(f"Only this try is certain that it didn't happen: {no}") from no
         raise
     await turn.save(state, happened(action_id, result))
-
-
-def as_tool(model: ScriptedModel, events: Sequence[Event]) -> Tool:
-    """Asking the model is like a tool that reads. Asking twice costs a bit, but does no harm."""
-
-    async def ask() -> str:
-        return (await model.ask(events)).model_dump_json()
-
-    arguments = read_arguments(ask, "read")
-    return Tool(MODEL, "read", "", arguments, ask)

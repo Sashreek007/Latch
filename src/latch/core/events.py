@@ -78,6 +78,7 @@ class ActionSettled(BaseModel, frozen=True, extra="forbid"):
     action_id: str
     outcome: Outcome
     result: Text
+    cost: Money | None = None  # None means what was held for it, if it happened
 
 
 class ActionUnsure(BaseModel, frozen=True, extra="forbid"):

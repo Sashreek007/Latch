@@ -267,6 +267,16 @@ async def test_when_an_action_is_over_its_money_is_spent_or_free(
     ]
 
 
+@pytest.mark.parametrize("outcome", ["happened", "did_not_happen", "refused"])
+async def test_a_no_can_cost_something_too(database: AsyncConnection, outcome: Outcome) -> None:
+    run_id = await planned_run(database, refunds="20")
+    await send(database, run_id, "a1", "8")
+    settled = ActionSettled(action_id="a1", outcome=outcome, result="", cost=usd("3"))
+    await append(database, run_id, 0, settled, "ready")
+    assert await money(database) == [(0, usd("3"))]
+    assert await holds(database) == [("a1", 1, usd("8"), "spent")]
+
+
 async def test_while_nobody_knows_the_money_stays_held(database: AsyncConnection) -> None:
     run_id = await planned_run(database, refunds="20")
     await send(database, run_id, "a1", "20")

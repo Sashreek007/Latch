@@ -86,6 +86,8 @@ def test_odd_characters_are_replaced_in_arguments_too(odd: str) -> None:
 def test_an_old_event_still_works() -> None:
     old = '{"type": "run_started", "agent": "support", "task": "My mug arrived broken"}'
     assert from_json(old) == STARTED
+    old = '{"type": "action_settled", "action_id": "a1", "outcome": "happened", "result": "Hi"}'
+    assert from_json(old) == ActionSettled(action_id="a1", outcome="happened", result="Hi")
     assert from_json('{"type": "action_sent", "action_id": "a1"}') == ActionSent(action_id="a1")
 
 

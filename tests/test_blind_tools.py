@@ -24,6 +24,7 @@ from latch.core.events import (
 from latch.core.person import answer
 from latch.core.state import fold
 from latch.core.steps import MODEL, Answer, UseTool
+from latch.models.reply import Reply
 from latch.models.scripted import ScriptedModel
 from latch.store.runs import decide, history, start
 from latch.worker.loop import Agent
@@ -102,11 +103,10 @@ async def test_the_service_may_refuse(database: AsyncConnection, service: httpx.
 class AsksAgain(ScriptedModel):
     """A model that reads the results. If the email wasn't sent, it wants to send it again."""
 
-    async def ask(self, events: Sequence[Event]) -> UseTool | Answer:
+    async def ask(self, events: Sequence[Event]) -> Reply:
         last = fold(events)
-        return (
-            ANSWER if (last.last_tool, last.last_outcome) == ("send_email", "happened") else EMAIL
-        )
+        done = (last.last_tool, last.last_outcome) == ("send_email", "happened")
+        return Reply(ANSWER if done else EMAIL)
 
 
 @pytest.mark.parametrize("arrived", [True, False])

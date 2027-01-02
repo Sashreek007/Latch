@@ -18,6 +18,7 @@ from latch.core.events import (
     RunWaiting,
     TryFailed,
 )
+from latch.core.money import NOTHING
 from latch.store import budgets
 
 
@@ -36,10 +37,14 @@ async def update(connection: AsyncConnection, run_id: UUID, event: Event) -> Non
         case ActionSent(action_id=action_id, hold=hold):
             await move(connection, run_id, action_id, "sent")
             if hold is not None:
+                # If an earlier try has held money too, that may be gone. So it counts as spent.
+                await budgets.settle(connection, run_id, action_id, cost=None)
                 await budgets.hold(connection, run_id, action_id, hold.budget, hold.amount)
-        case ActionSettled(action_id=action_id, outcome=outcome):
+        case ActionSettled(action_id=action_id, outcome=outcome, cost=cost):
             await move(connection, run_id, action_id, "settled")
-            await budgets.settle(connection, run_id, action_id, outcome == "happened")
+            if cost is None and outcome != "happened":
+                cost = NOTHING
+            await budgets.settle(connection, run_id, action_id, cost)
         case ActionUnsure(action_id=action_id):  # it may have happened, so its money stays held
             await move(connection, run_id, action_id, "unsure")
         case RunStarted() | RunFinished() | RunStopped():

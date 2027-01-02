@@ -5,7 +5,7 @@ from uuid import UUID
 
 from psycopg import AsyncConnection
 
-from latch.core.money import Money, in_dollars
+from latch.core.money import NOTHING, Money, in_dollars
 
 
 class NotEnough(Exception):
@@ -53,18 +53,21 @@ async def hold(
     )
 
 
-async def settle(connection: AsyncConnection, run_id: UUID, action_id: str, happened: bool) -> None:
-    """Turns the money that's held for an action into spent money, or gives it back.
+async def settle(
+    connection: AsyncConnection, run_id: UUID, action_id: str, cost: Money | None
+) -> None:
+    """Gives back the money that's held for an action, except for what it cost.
 
-    Does nothing if there is none. Has to be in the transaction that saves the event.
+    None means that it cost all of it. It can also have cost more. Does nothing if no money is held.
+    Has to be in the transaction that saves the event.
     """
     cursor = await connection.execute(
         "UPDATE holds SET status = %s WHERE run_id = %s AND action_id = %s AND status = 'held'"
         " RETURNING budget_id, amount",
-        ["spent" if happened else "released", run_id, action_id],
+        ["released" if cost == NOTHING else "spent", run_id, action_id],
     )
     for budget_id, amount in await cursor.fetchall():
         await connection.execute(
             "UPDATE budgets SET held = held - %s, spent = spent + %s WHERE id = %s",
-            [amount, amount if happened else 0, budget_id],
+            [amount, amount if cost is None else cost, budget_id],
         )
