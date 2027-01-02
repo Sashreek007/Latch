@@ -125,29 +125,29 @@ def test_the_last_step_still_counts() -> None:
     assert next_step(planned) == Do(LOOK_UP, unsure=False)
 
 
-def test_a_person_has_to_help_after_five_tries() -> None:
+def test_a_person_has_to_help_after_eight_tries() -> None:
     failed = TryFailed(reason="No table")
     lost = ActionUnsure(action_id="a1", reason="TimeoutError()")
     sent = ActionSent(action_id="a1")
 
-    assert next_step(fold([STARTED, ASK, *[failed] * 4])) == Do(ASK, unsure=False)
-    wait = Wait("It failed 5 times. The last time: No table")
-    assert next_step(fold([STARTED, ASK, *[failed] * 5])) == wait
-    assert next_step(fold([STARTED, ASK, *[failed] * 6])) == wait
-    both = [STARTED, ASK, *[sent, lost] * 3, failed]
+    assert next_step(fold([STARTED, ASK, *[failed] * 7])) == Do(ASK, unsure=False)
+    wait = Wait("It failed 8 times. The last time: No table")
+    assert next_step(fold([STARTED, ASK, *[failed] * 8])) == wait
+    assert next_step(fold([STARTED, ASK, *[failed] * 9])) == wait
+    both = [STARTED, ASK, *[sent, lost] * 6, failed]
     assert next_step(fold(both)) == Do(ASK, unsure=True)
     assert next_step(fold([*both, failed])) == wait
-    assert next_step(fold([STARTED, ASK, *[sent, lost] * 5])) == Wait(
-        "It failed 5 times. The last time: TimeoutError()"
+    assert next_step(fold([STARTED, ASK, *[sent, lost] * 8])) == Wait(
+        "It failed 8 times. The last time: TimeoutError()"
     )
 
 
-def test_every_success_gives_five_new_tries() -> None:
-    four = [TryFailed(reason="No table")] * 4
-    planned: list[Event] = [STARTED, *four, ASK, *four]
+def test_every_success_gives_eight_new_tries() -> None:
+    seven = [TryFailed(reason="No table")] * 7
+    planned: list[Event] = [STARTED, *seven, ASK, *seven]
     assert next_step(fold(planned)) == Do(ASK, unsure=False)
 
-    answered = [*planned, *ended(ASK, WANTS_LOOK_UP)[1:], *four]
+    answered = [*planned, *ended(ASK, WANTS_LOOK_UP)[1:], *seven]
     assert next_step(fold(answered)) == Plan("look_up_order", {"order": 1042})
 
 

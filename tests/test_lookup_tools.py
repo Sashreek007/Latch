@@ -172,9 +172,9 @@ async def test_if_nobody_can_be_asked_a_person_has_to_look(database: AsyncConnec
     await work_for(300, database, clock, down)
 
     failed = TryFailed(reason="ConnectionError('No line')")
-    reason = f"It failed 5 times. The last time: {failed.reason}"
+    reason = f"It failed 8 times. The last time: {failed.reason}"
     assert await history(database, run_id) == [
-        *BEFORE, sent(), unsure(), failed, failed, failed, failed, RunWaiting(reason=reason)
+        *BEFORE, sent(), unsure(), *[failed] * 7, RunWaiting(reason=reason)
     ]  # fmt: skip
     assert warehouse.tries == [NOON]  # never again, because nobody said "not found"
 

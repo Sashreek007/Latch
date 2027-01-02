@@ -11,7 +11,7 @@ from uuid import UUID
 
 from psycopg import AsyncConnection, OperationalError
 
-from latch.core.actions import DidNotHappen, Found, Refused, StillUnsure
+from latch.core.actions import DidNotHappen, Found, Refused, StillUnsure, TryLater
 from latch.core.events import (
     ActionPlanned,
     ActionSent,
@@ -29,7 +29,7 @@ from latch.core.retry import pause
 from latch.core.settle import AskPerson, LookUp, SendAgain, WaitUntil, settle
 from latch.core.state import RunState, apply, fold
 from latch.core.steps import MODEL, Do, Doubt, Finish, Plan, Stop, Wait, next_step
-from latch.models.model import Model
+from latch.models.model import Model, NotBilled
 from latch.store.budgets import NotEnough
 from latch.store.clock import Clock
 from latch.store.runs import LostLease, append, claim, history, lock, put_back, renew
@@ -144,7 +144,8 @@ async def try_later(
         if state.open_action is not None and state.action_status == "sent":
             # A timeout, for example. So it may have happened.
             action_id = state.open_action.action_id
-            problem = ActionUnsure(action_id=action_id, reason=repr(error))
+            cost = NOTHING if isinstance(error, NotBilled) else None
+            problem = ActionUnsure(action_id=action_id, reason=repr(error), cost=cost)
         else:
             problem = TryFailed(reason=repr(error))
         await turn.save(state, problem)
@@ -153,6 +154,8 @@ async def try_later(
         if isinstance(todo, Wait):  # this was the last try, so don't let the person wait too
             await turn.save(state, RunWaiting(reason=todo.reason))
         sleep = pause(state.failed_tries, random.random())
+        if isinstance(error, TryLater):
+            sleep += error.wait
     except OperationalError:  # Postgres is gone, so the worker has to connect again
         raise
     except LostLease:  # the run is somebody else's problem now

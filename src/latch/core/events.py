@@ -87,6 +87,7 @@ class ActionUnsure(BaseModel, frozen=True, extra="forbid"):
     type: Literal["action_unsure"] = "action_unsure"
     action_id: str
     reason: Text
+    cost: Money | None = None  # if at least that is certain
 
 
 class TryFailed(BaseModel, frozen=True, extra="forbid"):

@@ -27,7 +27,7 @@ uv run latch start notes "The handle of order 1042 is broken"
 uv run latch work
 ```
 
-If a run has an error, for example in a tool, the worker saves it and goes on with the other runs. It tries that run again after about 1, 2, 4 and 8 seconds. If the fifth try fails too, the run has to wait for a person. `latch waiting` lists all runs that need a person, and says why. If Postgres goes away, the worker tries to connect again every second, and carries on when it's back.
+If a run has an error, for example in a tool, the worker saves it and goes on with the other runs. It tries that run again after about 1, 2, 4, 8 seconds and so on, and later if the service asks for that. If the eighth try fails too, after two to three minutes, the run has to wait for a person. `latch waiting` lists all runs that need a person, and says why. If Postgres goes away, the worker tries to connect again every second, and carries on when it's back.
 
 A run that isn't finished after 50 steps is probably going in circles, so Latch stops it. It's in the list of `latch waiting` too.
 
@@ -69,7 +69,7 @@ curl http://127.0.0.1:8003   # look if the customer got it
 uv run latch waiting         # shows what to type, with the run's id
 ```
 
-With `latch answer` you say if it happened, and the run goes on. A run that was stopped, or that had five errors, goes on with `latch continue`. It gets five more tries and 50 more steps.
+With `latch answer` you say if it happened, and the run goes on. A run that was stopped, or that had eight errors, goes on with `latch continue`. It gets eight more tries and 50 more steps.
 
 An agent can say how much each of its runs may spend on what. Latch sets the money aside before anything is sent, so a crash never loses track of it. The agent `thrifty` has a pretend price for its model and a budget of 6 cents, which isn't enough for its second question:
 

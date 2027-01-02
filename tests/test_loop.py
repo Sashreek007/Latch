@@ -582,7 +582,7 @@ async def test_a_worker_that_wakes_up_too_late_saves_nothing(
 
 
 @pytest.mark.parametrize("problem", ["no agent", "no answer", "broken tool", "broken local tool"])
-async def test_after_five_tries_a_person_has_to_look(
+async def test_after_eight_tries_a_person_has_to_look(
     database: AsyncConnection, problem: str
 ) -> None:
     async def breaks(order: int) -> str:
@@ -609,7 +609,7 @@ async def test_after_five_tries_a_person_has_to_look(
             assert run_id == bad
             failed_at.append(clock.time)
 
-    for _ in range(400):
+    for _ in range(2000):
         while await take_a_turn(database, clock, LEASE, find_agent, saved, stop):
             pass
         clock.advance(0.1)
@@ -618,15 +618,15 @@ async def test_after_five_tries_a_person_has_to_look(
     *events, last = await history(database, bad)
     reasons = [event.reason for event in events if isinstance(event, ActionUnsure | TryFailed)]
     expected = {"no agent": "KeyError('bad')", "no answer": "IndexError('list index out of range')"}
-    assert reasons == [expected.get(problem, "ValueError('Bad day')")] * 5
-    assert last == RunWaiting(reason=f"It failed 5 times. The last time: {reasons[0]}")
+    assert reasons == [expected.get(problem, "ValueError('Bad day')")] * 8
+    assert last == RunWaiting(reason=f"It failed 8 times. The last time: {reasons[0]}")
     assert await overview(database, clock.time) == [
         (bad, "bad", len(events) + 1, "waiting"),
         (good, "support", 11, "done"),
     ]
 
     pauses = [(b - a).total_seconds() for a, b in pairwise(failed_at)]
-    for seconds, expected_pause in zip(pauses, (1, 2, 4, 8), strict=True):
+    for seconds, expected_pause in zip(pauses, (1, 2, 4, 8, 16, 32, 64), strict=True):
         assert expected_pause <= seconds <= expected_pause * 1.5 + 0.2
 
 
@@ -636,7 +636,7 @@ async def test_only_tries_in_a_row_count(database: AsyncConnection) -> None:
 
     def call(what: str) -> None:
         calls[what] += 1
-        if calls[what] % 5:  # four times it fails, and then it works
+        if calls[what] % 8:  # seven times it fails, and then it works
             raise TimeoutError
 
     async def breaks_often(order: int) -> str:
@@ -650,15 +650,15 @@ async def test_only_tries_in_a_row_count(database: AsyncConnection) -> None:
 
     clock = PretendClock()
     agent = replace(agent_with(breaks_often), model=Model([LOOK_UP, ANSWER]))
-    for _ in range(20):
+    for _ in range(30):
         await finish(database, clock, agent)
-        clock.advance(60)
+        clock.advance(100)
 
-    assert calls == {"model": 10, "tool": 5}
+    assert calls == {"model": 16, "tool": 8}
     assert (await history(database, run_id))[-1] == WHOLE_RUN[-1]
 
 
-async def test_a_tool_that_kills_its_worker_is_used_five_times(database: AsyncConnection) -> None:
+async def test_a_tool_that_kills_its_worker_is_used_eight_times(database: AsyncConnection) -> None:
     run_id = await start(database, STARTED, NOON)
     clock = PretendClock()
     used: list[int] = []
@@ -667,15 +667,15 @@ async def test_a_tool_that_kills_its_worker_is_used_five_times(database: AsyncCo
         used.append(order)
         raise SystemExit
 
-    for _ in range(8):
+    for _ in range(12):
         with suppress(SystemExit):
             await finish(database, clock, agent_with(crashes))
         clock.advance(60)
 
-    assert used == [1042] * 5
+    assert used == [1042] * 8
     lost = "It was sent, but no result was saved"
     last = (await history(database, run_id))[-1]
-    assert last == RunWaiting(reason=f"It failed 5 times. The last time: {lost}")
+    assert last == RunWaiting(reason=f"It failed 8 times. The last time: {lost}")
 
 
 async def test_two_runs_dont_come_back_at_the_same_moment(database: AsyncConnection) -> None:

@@ -47,7 +47,7 @@ def test_an_answer_settles_the_action() -> None:
 
 
 def test_after_a_decision_the_run_has_new_tries_and_new_steps() -> None:
-    tired = replace(WAITING, failed_tries=5, steps=7, steps_before=3)
+    tired = replace(WAITING, failed_tries=8, steps=7, steps_before=3)
     ready = replace(tired, status="ready", failed_tries=0, steps_before=7)
     assert apply(tired, PersonDecided(decision="happened")) == ready
     assert apply(tired, PersonDecided(decision="go_on")) == ready
@@ -57,8 +57,8 @@ def test_after_a_decision_the_run_has_new_tries_and_new_steps() -> None:
     ("state", "where"),
     [
         (fold(UNSURE), "ready"),  # Latch hasn't even tried to find out by itself
-        (fold([*UNSURE[:2], RunWaiting(reason="It failed 5 times")]), "waiting"),  # never sent
-        (fold([UNSURE[0], RunWaiting(reason="It failed 5 times")]), "waiting"),
+        (fold([*UNSURE[:2], RunWaiting(reason="It failed 8 times")]), "waiting"),  # never sent
+        (fold([UNSURE[0], RunWaiting(reason="It failed 8 times")]), "waiting"),
         (fold([UNSURE[0], RunStopped(reason="It wasn't finished after 50 steps")]), "stopped"),
         (fold([UNSURE[0], RunFinished(answer="Done")]), "done"),
     ],
@@ -73,7 +73,7 @@ def test_nobody_can_answer_for_the_model() -> None:
     """The run needs what the model said, and not only that it said something."""
     ask = ActionPlanned(action_id="a1", tool=MODEL, arguments={})
     lost = [ActionSent(action_id="a1"), ActionUnsure(action_id="a1", reason="TimeoutError()")]
-    state = fold([STARTED, ask, *lost * 5, RunWaiting(reason="It failed 5 times")])
+    state = fold([STARTED, ask, *lost * 8, RunWaiting(reason="It failed 8 times")])
 
     assert not can_answer(state)
     with pytest.raises(NoQuestion):
@@ -102,9 +102,9 @@ def test_shared_money_isnt_for_one_run() -> None:
 
 
 def test_a_run_that_doesnt_wait_for_money_cant_get_more() -> None:
-    for waits in (RunWaiting(reason="It failed 5 times"), RunStopped(reason="50 steps")):
+    for waits in (RunWaiting(reason="It failed 8 times"), RunStopped(reason="50 steps")):
         with pytest.raises(NoQuestion, match="doesn't wait for money"):
-            go_on(replace(fold([UNSURE[0], waits]), failed_tries=5), usd("0.50"))
+            go_on(replace(fold([UNSURE[0], waits]), failed_tries=8), usd("0.50"))
 
 
 STARTED = UNSURE[0]
@@ -115,8 +115,8 @@ GO_ON = [PersonDecided(decision="go_on")]
     "state",
     [
         fold([STARTED, RunStopped(reason="It wasn't finished after 50 steps")]),
-        fold([STARTED, *[TryFailed(reason="ValueError()")] * 5, RunWaiting(reason="5 times")]),
-        replace(WAITING, failed_tries=5),  # a person may also find out if it happened
+        fold([STARTED, *[TryFailed(reason="ValueError()")] * 8, RunWaiting(reason="8 times")]),
+        replace(WAITING, failed_tries=8),  # a person may also find out if it happened
     ],
 )
 def test_latch_can_try_again_after_it_gave_up(state: RunState) -> None:
@@ -126,7 +126,7 @@ def test_latch_can_try_again_after_it_gave_up(state: RunState) -> None:
 
 def test_an_unsure_action_needs_an_answer_first() -> None:
     """Latch would only ask the same question again."""
-    for tries in (1, 4):
+    for tries in (1, 7):
         state = replace(WAITING, failed_tries=tries)
         assert not can_go_on(state)
         with pytest.raises(NoQuestion, match="First, .* find out if send_email happened"):
@@ -137,7 +137,7 @@ def test_an_unsure_action_needs_an_answer_first() -> None:
     ("state", "where"),
     [
         (fold([STARTED]), "ready"),
-        (fold([STARTED, *[TryFailed(reason="ValueError()")] * 5]), "ready"),
+        (fold([STARTED, *[TryFailed(reason="ValueError()")] * 8]), "ready"),
         (fold([STARTED, RunFinished(answer="Done")]), "done"),
     ],
 )

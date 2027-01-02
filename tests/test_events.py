@@ -33,7 +33,7 @@ EVENTS = [
     ActionSettled(action_id="a1", outcome="happened", result='He said "thanks" 💙\n'),
     ActionUnsure(action_id="a1", reason="TimeoutError()"),
     TryFailed(reason="ValueError()"),
-    RunWaiting(reason="It failed 5 times"),
+    RunWaiting(reason="It failed 8 times"),
     RunWaiting(reason="No money", empty=EmptyBudget(name="model", shared=True)),
     PersonDecided(decision="did_not_happen"),
     PersonDecided(decision="go_on"),
@@ -92,8 +92,8 @@ def test_an_old_event_still_works() -> None:
     assert from_json(old) == STARTED
     old = '{"type": "action_settled", "action_id": "a1", "outcome": "happened", "result": "Hi"}'
     assert from_json(old) == ActionSettled(action_id="a1", outcome="happened", result="Hi")
-    old = '{"type": "run_waiting", "reason": "It failed 5 times"}'
-    assert from_json(old) == RunWaiting(reason="It failed 5 times")
+    old = '{"type": "run_waiting", "reason": "It failed 8 times"}'
+    assert from_json(old) == RunWaiting(reason="It failed 8 times")
     old = '{"type": "person_decided", "decision": "go_on"}'
     assert from_json(old) == PersonDecided(decision="go_on")
     assert from_json('{"type": "action_sent", "action_id": "a1"}') == ActionSent(action_id="a1")

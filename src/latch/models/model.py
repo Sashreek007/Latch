@@ -2,8 +2,10 @@
 
 from collections.abc import Sequence
 from dataclasses import dataclass
+from datetime import timedelta
 from typing import Protocol
 
+from latch.core.actions import TryLater
 from latch.core.events import Event
 from latch.core.money import Money
 from latch.core.steps import Answer, UseTool
@@ -13,6 +15,16 @@ from latch.core.steps import Answer, UseTool
 class Reply:
     step: UseTool | Answer  # what the model wants to do next
     cost: Money | None = None  # None means as much as we expected
+
+
+class NotBilled(TryLater):
+    """A model raises this if it gave no answer, and it's certain that it costs nothing.
+
+    After any other error, Latch counts the highest possible price.
+    """
+
+    def __init__(self, reason: str, wait: timedelta = timedelta(0)) -> None:
+        super().__init__(reason, wait)
 
 
 class Model(Protocol):

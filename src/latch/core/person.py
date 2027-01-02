@@ -42,7 +42,7 @@ def can_go_on(state: RunState) -> bool:
 
 
 def go_on(state: RunState, add: Money | None = None) -> list[Event]:
-    """Gives the run five more tries, 50 more steps, and maybe more money."""
+    """Gives the run eight more tries, 50 more steps, and maybe more money."""
     if can_answer(state) and state.open_action is not None and not can_go_on(state):
         raise NoQuestion(f"First, somebody has to find out if {state.open_action.tool} happened.")
     if not can_go_on(state):

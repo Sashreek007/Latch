@@ -271,11 +271,11 @@ async def test_a_later_try_without_money_is_no_clear_no(database: AsyncConnectio
     buy = UseTool(tool="buy_report", arguments={"amount": "2"})
     run_id = await new_run(database, reports="3")
     agent = Agent("refunds", ScriptedModel([buy, Answer(text="Done")]), [buy_report])
-    await work_for(60, database, PretendClock(), agent)
+    await work_for(200, database, PretendClock(), agent)
 
     events = await history(database, run_id)
     assert isinstance(events[-1], RunWaiting)
-    assert [e.type for e in events[6:]] == ["action_unsure", *["try_failed"] * 4, "run_waiting"]
+    assert [e.type for e in events[6:]] == ["action_unsure", *["try_failed"] * 7, "run_waiting"]
     assert await budget(database, run_id, "reports") == (usd("2"), 0)
 
 
@@ -302,7 +302,7 @@ async def test_a_model_that_costs_money_needs_a_budget(database: AsyncConnection
     run_id = await new_run(database, refunds="300")
     asked: list[BaseException | None] = [AssertionError("It was asked")]
     agent = Agent("refunds", Model(SCRIPT, most=usd("0.01"), problems=asked), [refund])
-    await work_for(60, database, PretendClock(), agent)
+    await work_for(200, database, PretendClock(), agent)
 
     last = (await history(database, run_id))[-1]
     assert isinstance(last, RunWaiting)
