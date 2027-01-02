@@ -127,6 +127,7 @@ def table(results: Sequence[Result], bug: str | None = None) -> Iterator[str]:
         paid = Counter(min(result.paid, 2) for result in row)
         numbers = [len(row), kept, len(row) - kept - wrong, wrong, paid[0], paid[1], paid[2]]
         yield line.format(kind, twist, *(f"{number:,}" for number in numbers))
+    yield '\nIn the rows called "twice", the agent wants to pay two times. In others, it\'s wrong.'
     yield "\nLeft out:"
     yield from (f"  {what}" for what in LEFT_OUT)
     wrong = [result for result in results if is_wrong(result)]

@@ -9,11 +9,25 @@ docker compose up --wait
 uv run latch migrate
 ```
 
+Two things for the whole tour:
+
+- **`latch work` and the services never end by themselves.** So give each of them a terminal of its own, and stop them with Ctrl-C. One worker is enough for the whole tour.
+- **Latch prints commands for you, like `latch answer ...`.** Put `uv run` in front of them, or type `source .venv/bin/activate` once in your terminal.
+
 ## 1. Only look: `support`
 
 ```bash
 uv run latch start support "Where is order 1042?"
-uv run latch work          # press Ctrl-C halfway, then type it again
+uv run latch work          # the run takes two seconds. Press Ctrl-C after one, then type it again
+```
+
+The worker prints what it saves. Number 1 was the customer's question, which `latch start` has saved:
+
+```text
+4e9d4398    2  action_planned  model {}                                  it wants to ask the model
+4e9d4398    3  action_sent                                               the question is on its way
+4e9d4398    4  action_settled  happened: '{"type":"use_tool", ...}'      the model answered: use this tool
+4e9d4398    5  action_planned  look_up_order {'order': 1042}             so that's next
 ```
 
 `latch work` keeps looking for runs until you press Ctrl-C. Then it finishes the step it's in and gives its run back, so another worker can carry on right away. Press Ctrl-C again to stop at once. If a worker crashes, its run has to wait up to 30 seconds.
@@ -32,49 +46,52 @@ uv run latch work
 
 ## 3. A service that takes a key: `refunds`
 
-The pretend payment service is a program of its own. So you need three terminals, one for each line:
+The pretend payment service is a program of its own. Here it's told to lose its next reply: it makes the refund, but says nothing. Latch gives up after 5 seconds and sends it again with the same key, and there's still only one refund:
 
 ```bash
-uv run python -m examples.services.payments
-uv run latch start refunds "My mug arrived broken"
-uv run latch work
-```
-
-Before you start the worker, tell the service to lose its next reply. It makes the refund, but says nothing. Latch gives up after 5 seconds and sends it again with the same key, and there's still only one refund:
-
-```bash
+uv run python -m examples.services.payments          # in its own terminal
 curl -X POST http://127.0.0.1:8001/lose-next-reply
-curl http://127.0.0.1:8001   # what the service really did
+uv run latch start refunds "My mug arrived broken"
+uv run latch work                                    # in its own terminal
+curl http://127.0.0.1:8001                           # what the service really did
 ```
 
-With `/take-a-break` at the end, the service is too busy for 30 seconds, and it says so. Then Latch comes back after that, and not after a second. Each tool also has a time limit, which is 10 minutes if it doesn't say anything else.
+It can also be too busy for 30 seconds, and say so. Then Latch comes back after that, and not after a second:
+
+```bash
+curl -X POST http://127.0.0.1:8001/take-a-break
+```
+
+Each tool also has a time limit, which is 10 minutes if it doesn't say anything else.
 
 ## 4. A service that you can ask: `replacements`
 
 The pretend warehouse would ship two mugs for two requests, so Latch has to ask it first. Make the next request 30 seconds late, and see that Latch doesn't ask too early:
 
 ```bash
-uv run python -m examples.services.warehouse
+uv run python -m examples.services.warehouse         # in its own terminal
 curl -X POST http://127.0.0.1:8002/delay-next-request
 uv run latch start replacements "My mug arrived broken"
-uv run latch work
-curl http://127.0.0.1:8002   # only one parcel, after about a minute
+uv run latch work                                    # in its own terminal
+curl http://127.0.0.1:8002                           # only one parcel, after about a minute
 ```
+
+In that minute the worker prints nothing. It isn't stuck: it waits until the first request can't arrive any more, and asks then.
 
 ## 5. A service that says nothing: `emails`
 
 Nobody can ask this service what it has sent. If its reply gets lost, only a person can find out. You're the person:
 
 ```bash
-uv run python -m examples.services.emails
+uv run python -m examples.services.emails            # in its own terminal
 curl -X POST http://127.0.0.1:8003/lose-next-reply
 uv run latch start emails "My mug arrived broken"
-uv run latch work
-curl http://127.0.0.1:8003   # look if the customer got it
-uv run latch waiting         # shows what to type, with the run's id
+uv run latch work                                    # in its own terminal
+curl http://127.0.0.1:8003                           # look if the customer got it
+uv run latch waiting                                 # shows the commands, with the run's id
 ```
 
-With `latch answer` you say if it happened, and the run goes on.
+With `latch answer` you say if it happened, and the run goes on. If it didn't, Latch doesn't send it again by itself. It tells the model, and the model decides. These scripted ones just say sorry.
 
 The agent `everything` uses all five tools in one run. Start all three services, and tell each one to lose its next reply.
 
@@ -88,7 +105,7 @@ If Postgres goes away, the worker tries to connect again every second, and carri
 
 ## Budgets: `thrifty`
 
-An agent can say how much each of its runs may spend on what. This one has a pretend price for its model and a budget of 6 cents, which isn't enough for its second question:
+An agent can say how much each of its runs may spend on what. This one has a pretend price for its model and a budget of 6 cents, which isn't enough to ask the model a second time:
 
 ```bash
 uv run latch start thrifty "Where is order 1042?"
@@ -96,7 +113,7 @@ uv run latch work
 uv run latch waiting         # says how much is left, and what to type
 ```
 
-`latch continue` with `--add 0.50` gives the run 50 cents more. There can be a limit for all runs together too. If a run has its own budget with the same name, both count:
+`latch continue` with `--add 0.50` gives the run 50 cents more. There can be a limit for all runs together too. It counts from the moment when you set it. If a run has its own budget with the same name, both count:
 
 ```bash
 uv run latch budget refunds 1000
@@ -108,10 +125,10 @@ uv run latch budgets         # with a run's id, also that run's own
 A tool can say above which amount a person has to approve it. For the mug shop's refunds, that's $50. So this one waits for you, and nothing is sent before you say yes:
 
 ```bash
-uv run python -m examples.services.payments
+uv run python -m examples.services.payments          # in its own terminal
 uv run latch start big_refunds "All 20 mugs arrived broken"
-uv run latch work
-uv run latch waiting         # shows both commands, latch approve and latch refuse
+uv run latch work                                    # in its own terminal
+uv run latch waiting                                 # shows both commands, latch approve and latch refuse
 ```
 
 The yes only counts for exactly this action. If its amount is changed after that, or the tool is, Latch doesn't send it and asks again.
@@ -138,11 +155,22 @@ It's Claude Sonnet, unless `CLAUDE_MODEL` says `claude-opus-5-6`. If Claude says
 
 ## Your own agent
 
+You can do this here, or in a project of your own:
+
+```bash
+uv init --python 3.13 my-shop
+cd my-shop
+uv add git+https://github.com/Sashreek007/Latch
+```
+
+Latch needs a Postgres. It uses the one from the beginning of this tour, or the one in `LATCH_DATABASE_URL`, and `uv run latch migrate` creates its tables there.
+
 An agent is a model, a list of tools and some budgets. Save this as `my_agent.py`:
 
 ```python
 from latch.core.money import usd
-from latch.models.claude import Claude
+from latch.core.steps import Answer, UseTool
+from latch.models.scripted import ScriptedModel
 from latch.tools.tool import tool
 from latch.worker.loop import Agent
 
@@ -155,7 +183,12 @@ async def opening_hours(day: str) -> str:
 
 greeter = Agent(
     name="greeter",
-    model=Claude("claude-sonnet-5-6"),
+    model=ScriptedModel(
+        [
+            UseTool(tool="opening_hours", arguments={"day": "Sunday"}),
+            Answer(text="No, we're closed on Sundays."),
+        ]
+    ),
     tools=[opening_hours],
     budgets={"model": usd("0.10")},
     instructions="You answer questions about a small mug shop.",
@@ -170,4 +203,12 @@ uv run latch start greeter "Can I come on Sunday?"
 uv run latch work
 ```
 
-Now think about each tool that changes something: what does its service do if the same request comes twice? That's its `kind`, and [`tools.py`](support/tools.py) has one of each. If you aren't sure, take `blind`. That's always safe, and it only costs you a question now and then.
+The script is for trying things out, and for tests. For a real answer, take Claude instead, and sign in like above:
+
+```python
+from latch.models.claude import Claude
+
+model = Claude("claude-sonnet-5-6")
+```
+
+Now think about each tool that changes something: what does its service do if the same request comes twice? That's its `kind`, and [`tools.py`](support/tools.py) has one of each. If you aren't sure, take `blind`. That's the most careful one, and it only costs you a question now and then.
