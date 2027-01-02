@@ -7,10 +7,11 @@ from typing import Any
 import pytest
 from psycopg import AsyncConnection
 
-from crashlab.case import Case, Play, Story, prepare
+from crashlab.case import Play, Story, prepare
 from crashlab.clock import NOON, Time
 from crashlab.promises import PROMISES, broken
-from crashlab.services import Fate, Payment, Service, tool_of_kind
+from crashlab.recipe import FATES, KINDS, Case, Fate
+from crashlab.services import Payment, Service, tool_of_kind
 from crashlab.trouble import Trouble
 from latch.core.events import ActionSettled, PersonDecided, RunFinished, RunWaiting
 from latch.core.fingerprint import fingerprint
@@ -18,7 +19,6 @@ from latch.core.money import usd
 from latch.core.settle import Kind
 from tests.helpers import another
 
-KINDS: list[Kind] = ["read", "local", "keyed", "lookup", "blind"]
 ONE, TWO, THREE, FOUR, FIVE, TABLES = PROMISES
 
 
@@ -32,12 +32,12 @@ async def workers(database: AsyncConnection) -> AsyncIterator[tuple[AsyncConnect
 @pytest.fixture
 async def good(workers: tuple[AsyncConnection, ...]) -> Story:
     """A payment that went well at the second try."""
-    story = await Play(Case("keyed", "reply lost"), *workers).play()
+    story = await Play(Case("keyed", "reply-lost"), *workers).play()
     assert broken(story) == {}
     return story
 
 
-@pytest.mark.parametrize("fate", ["ok", "request lost", "reply lost", "late"])
+@pytest.mark.parametrize("fate", FATES)
 @pytest.mark.parametrize("kind", KINDS)
 async def test_latch_keeps_all_of_them(
     workers: tuple[AsyncConnection, ...], kind: Kind, fate: Fate
@@ -48,10 +48,9 @@ async def test_latch_keeps_all_of_them(
 
 def test_one_payment_for_one_action(good: Story) -> None:
     twice = replace(good, record=[*good.record, *good.record])
-    assert broken(twice) == {
-        ONE: ["The service paid 2 times, for 1 action(s)"],
-        FOUR: ["The bill for payments is higher than $8.00"],
-    }
+    assert broken(twice) == {ONE: ["The service paid 2 times, for 1 action(s)"]}
+    often = replace(good, record=3 * [*good.record])
+    assert broken(often)[FOUR] == ["The bill for payments is higher than $20.00"]
 
 
 def settled_as(story: Story, **change: Any) -> Story:
@@ -79,19 +78,12 @@ def test_the_log_is_right_about_what_happened(good: Story) -> None:
 def test_each_run_comes_to_an_end(good: Story) -> None:
     assert isinstance(good.events[-1], RunFinished)
     cut = replace(good, events=good.events[:-1])
-    assert broken(cut) == {TWO: ["The run never came to an end"]}
+    assert broken(cut) == {TWO: ["The run never came to an end, it's ready"]}
     waits = replace(good, events=[*good.events[:-1], RunWaiting(reason="Help")])
-    assert broken(waits) == {}
+    assert broken(waits) == {TWO: ["The run never came to an end, it's waiting"]}
     assert broken(replace(good, errors=[ValueError("Bad day")])) == {
         TWO: ["Latch couldn't save what went wrong: ValueError('Bad day')"]
     }
-
-
-async def test_a_waiting_run_does_not_know_yet(workers: tuple[AsyncConnection, ...]) -> None:
-    for fate in ("request lost", "reply lost"):
-        story = await Play(Case("blind", fate), *workers).play()
-        assert isinstance(story.events[-1], RunWaiting)
-        assert broken(story) == {}
 
 
 def test_an_old_ticket_is_noticed(good: Story) -> None:

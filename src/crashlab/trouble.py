@@ -9,6 +9,8 @@ from uuid import UUID
 
 from psycopg import AsyncConnection
 
+from crashlab.diary import Diary
+from latch.cli.app import describe
 from latch.core.events import Event
 from latch.core.state import Status
 from latch.store import runs
@@ -32,18 +34,23 @@ class Trouble:
     others_go_on: Callable[[], Awaitable[None]] = nobody  # what happens while it's frozen
     frozen: bool = False
     places: list[str] = field(default_factory=list[str])  # the ones it has passed
+    diary: Diary = field(default_factory=Diary)
 
     async def place(self, name: str) -> None:
         if self.frozen:  # so this is another worker, and nothing bad happens to that one
             return
         self.places.append(name)
         number = len(self.places)
+        self.diary.place(number, name)
         if number in self.crashes:
+            self.diary.write("THE WORKER DIES")
             raise WorkerDied(f"at place {number}, {name}")
         if number == self.freeze:
+            self.diary.write("THE WORKER FREEZES, and another one goes on")
             self.frozen = True
             await self.others_go_on()
             self.frozen = False  # it wakes up, and doesn't know that time has passed
+            self.diary.write("THE FROZEN WORKER WAKES UP")
 
 
 @contextmanager
@@ -55,6 +62,7 @@ def around_the_worker(trouble: Trouble) -> Generator[None]:
     ) -> int:
         await trouble.place(f"before saving {event.type}")
         number = await runs.append(connection, run_id, ticket, event, status)
+        trouble.diary.write(f"saved {describe(number, event).strip()}")
         await trouble.place(f"after saving {event.type}")
         return number
 

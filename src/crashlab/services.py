@@ -3,22 +3,19 @@
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
-from typing import Literal
 
 from psycopg import AsyncConnection
 
 from crashlab.clock import Time
+from crashlab.recipe import Fate
 from crashlab.trouble import Trouble
 from latch.core.actions import Found, NotFound
 from latch.core.events import Event
-from latch.core.money import Money
+from latch.core.money import Money, in_dollars
 from latch.core.settle import Kind
 from latch.models.model import Reply
 from latch.models.scripted import ScriptedModel
 from latch.tools.tool import Tool, tool
-
-# What happens to the first request. All later ones go through.
-Fate = Literal["ok", "request lost", "reply lost", "late"]
 
 LATE = timedelta(seconds=30)  # how long a late request is on its way
 LATE_WINDOW = timedelta(minutes=1)  # what the tool says about that, to be on the safe side
@@ -48,9 +45,16 @@ class Service:
 
     async def pay(self, key: str | None, amount: Money) -> str:
         fate = await self.receive()
-        if fate != "request lost":
-            at = self.time.now + (LATE if fate == "late" else timedelta(0))
+        diary = self.trouble.diary
+        if fate == "request-lost":
+            diary.write("the request gets lost")
+        else:
+            late = fate == "late"
+            again = self.knows_keys and key in [payment.key for payment in self.arrived]
+            at = self.time.now + (LATE if late else timedelta(0))
             self.arrived.append(Payment(key, amount, at))
+            what = "knows this key already" if again else f"pays ${in_dollars(amount)}"
+            diary.write(f"the service {what}{', but only in 30 seconds' if late else ''}")
         return await self.reply(fate)
 
     async def look(self) -> str:
@@ -65,6 +69,7 @@ class Service:
     async def reply(self, fate: Fate) -> str:
         await self.trouble.place("after sending")
         if fate != "ok":
+            self.trouble.diary.write("no reply comes")
             raise Silence("No reply")
         return "Done"
 
@@ -105,7 +110,7 @@ def tool_of_kind(kind: Kind, service: Service, ask_above: Money | None = None) -
 
         case "local":
 
-            @tool(kind="local")
+            @tool(kind="local", ask_above=ask_above)
             async def pay(connection: AsyncConnection, amount: Money) -> str:
                 """Write down a payment in our own table."""
                 await connection.execute("INSERT INTO lab_payments (amount) VALUES (%s)", [amount])
