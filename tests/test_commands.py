@@ -1,4 +1,5 @@
 import asyncio
+import os
 import signal
 import subprocess
 import sys
@@ -49,7 +50,8 @@ def work(lines: int) -> list[str]:
     command = [Path(sys.executable).parent / "latch", "work"]
     with subprocess.Popen(command, stdout=subprocess.PIPE, text=True) as worker:
         assert worker.stdout is not None
-        hello = f"Worker {worker.pid}. Until Ctrl-C, it works on the runs of: support, "
+        name = os.environ.get("LATCH_WORKER") or worker.pid
+        hello = f"Worker {name}. Until Ctrl-C, it works on the runs of: support, "
         assert worker.stdout.readline().startswith(hello)
         printed = [worker.stdout.readline().rstrip() for _ in range(lines)]
         worker.send_signal(signal.SIGINT)
@@ -480,6 +482,21 @@ async def test_a_worker_only_takes_runs_of_its_own_agents(database: AsyncConnect
     assert sorted(await overview(database, await clock.now())) == sorted(
         [(other, "helper", 1, "ready"), (mine, "support", 11, "done")]
     )
+
+
+@pytest.mark.parametrize("name", ["kitchen", ""])
+async def test_a_worker_can_have_a_name(
+    database: AsyncConnection, monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    now = await PostgresClock(database).now()
+    await start(database, RunStarted(agent="support", task=TASK), now)
+    monkeypatch.setenv("LATCH_WORKER", name)
+
+    work(10)
+
+    cursor = await database.execute("SELECT DISTINCT worker FROM events WHERE seq > 1")
+    [(saved,)] = await cursor.fetchall()
+    assert saved == name or (name == "" and saved.isdigit())
 
 
 @pytest.mark.tables_by_hand

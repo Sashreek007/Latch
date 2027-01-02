@@ -1,4 +1,5 @@
 import asyncio
+from datetime import datetime
 from uuid import UUID, uuid4
 
 import pytest
@@ -200,6 +201,30 @@ async def test_renews_only_its_own_run(database: AsyncConnection) -> None:
     assert await claim(database, after(50)) == (first, "support", 2)
 
 
+async def who_has_it(database: AsyncConnection, run_id: UUID) -> tuple[str | None, datetime | None]:
+    """The worker that has the run, and when it last said that it's still there."""
+    cursor = await database.execute("SELECT worker, heard_at FROM runs WHERE id = %s", [run_id])
+    [row] = await cursor.fetchall()
+    return row
+
+
+async def test_the_run_knows_who_has_it(database: AsyncConnection, run_id: UUID) -> None:
+    assert await who_has_it(database, run_id) == (None, None)
+
+    await claim(database, NOON, worker="Ann")
+    assert await who_has_it(database, run_id) == ("Ann", NOON)
+    await renew(database, run_id, 1, after(10))
+    assert await who_has_it(database, run_id) == ("Ann", after(10))
+
+    await claim(database, after(40), worker="Bob")  # Ann hasn't said anything for 30 seconds
+    assert await who_has_it(database, run_id) == ("Bob", after(40))
+    await put_back(database, run_id, 1, after(41))  # Ann is late, so this does nothing
+    assert await who_has_it(database, run_id) == ("Bob", after(40))
+
+    await put_back(database, run_id, 2, after(42))
+    assert await who_has_it(database, run_id) == (None, None)
+
+
 async def test_cannot_save_to_a_run_that_another_worker_has(
     database: AsyncConnection, run_id: UUID
 ) -> None:
@@ -345,6 +370,33 @@ async def test_after_an_answer_the_run_is_ready_at_once(database: AsyncConnectio
         await append(database, run_id, ticket, WAITING[-1], "waiting")
     assert await claim(database, after(0.9)) is None
     assert await claim(database, after(1)) == (run_id, "support", ticket + 2)
+
+
+async def test_each_event_says_which_worker_saved_it(database: AsyncConnection) -> None:
+    run_id = await start(database, STARTED, NOON)
+    await claim(database, NOON, worker="Ann")
+    for event in WAITING[:2]:
+        await append(database, run_id, 1, event, "ready")
+    await claim(database, after(40), worker="Bob")
+    with pytest.raises(LostLease):  # Ann wakes up
+        await append(database, run_id, 1, WAITING[2], "ready")
+    await append(database, run_id, 2, WAITING[2], "ready")
+    await append(database, run_id, 2, WAITING[3], "waiting")
+
+    # Bob hasn't put it back yet, but what the person decides isn't his work.
+    await decide(database, run_id, after(50), lambda state: answer(state, "a1", True))
+
+    cursor = await database.execute("SELECT type, worker FROM events ORDER BY seq")
+    assert await cursor.fetchall() == [
+        ("run_started", None),
+        ("action_planned", "Ann"),
+        ("action_sent", "Ann"),
+        ("action_unsure", "Bob"),
+        ("run_waiting", "Bob"),
+        ("person_decided", None),
+        ("action_settled", None),
+    ]
+    assert await who_has_it(database, run_id) == (None, None)
 
 
 async def test_a_wrong_answer_changes_nothing(database: AsyncConnection, run_id: UUID) -> None:

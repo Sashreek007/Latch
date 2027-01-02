@@ -120,6 +120,7 @@ def start_a_worker() -> None:
         typer.echo("\nFinishing this step first. Press Ctrl-C again to stop at once.", err=True)
 
     lease = read_lease()
+    name = os.environ.get("LATCH_WORKER") or str(os.getpid())  # only for people who read the log
     agents = load_agents()  # stops here if they can't be loaded
 
     async def command() -> None:
@@ -128,12 +129,14 @@ def start_a_worker() -> None:
                 fail(MIGRATE)
         connection = await connect(lease)
         known = ", ".join(agents)
-        typer.echo(f"Worker {os.getpid()}. Until Ctrl-C, it works on the runs of: {known}")
+        typer.echo(f"Worker {name}. Until Ctrl-C, it works on the runs of: {known}")
         while True:
             try:
                 async with connection:
                     clock = PostgresClock(connection)
-                    return await work(connection, clock, lease, agents, saved, failed, stopping)
+                    return await work(
+                        connection, clock, lease, agents, saved, failed, stopping, name
+                    )
             except OperationalError as error:
                 reason = str(error).partition("\n")[0]
                 typer.echo(f"Lost Postgres, trying again every second. {reason}", err=True)

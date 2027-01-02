@@ -97,16 +97,20 @@ async def work(
     saved: Callable[[UUID, int, Event], None],
     failed: Callable[[UUID, Exception], None],
     stopping: Callable[[], None],
+    worker: str | None = None,
 ) -> None:
     """Only takes runs of these agents. Others may have a worker of their own.
 
-    Calls `saved` for each event, and `failed` if a run has an error that can't be saved.
+    Calls `saved` for each event, and `failed` if a run has an error that can't be saved. What it
+    does is saved under the name `worker`.
 
     Only ends with an OperationalError, when Postgres is gone, or after Ctrl-C. If it has to finish
     a turn before that, it calls `stopping`.
     """
     while True:
-        turn = asyncio.create_task(take_a_turn(connection, clock, lease, agents, saved, failed))
+        turn = asyncio.create_task(
+            take_a_turn(connection, clock, lease, agents, saved, failed, worker)
+        )
         try:
             found_a_run = await asyncio.shield(turn)
         except asyncio.CancelledError:  # somebody pressed Ctrl-C
@@ -126,9 +130,10 @@ async def take_a_turn(
     agents: Mapping[str, Agent],
     saved: Callable[[UUID, int, Event], None],
     failed: Callable[[UUID, Exception], None],
+    worker: str | None = None,
 ) -> bool:
     """Claims a run, does one step and puts it back. False means there was nothing to claim."""
-    claimed = await claim(connection, await clock.now(), lease, agents.keys())
+    claimed = await claim(connection, await clock.now(), lease, agents.keys(), worker)
     if claimed is None:
         return False
 

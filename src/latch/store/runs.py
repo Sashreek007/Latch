@@ -42,17 +42,17 @@ async def append(
         # Anyone else who wants a number for this run waits here until we're done.
         cursor = await connection.execute(
             "UPDATE runs SET next_seq = next_seq + 1, status = %s WHERE id = %s AND ticket = %s"
-            " RETURNING next_seq - 1",
+            " RETURNING next_seq - 1, worker",
             [status, run_id, ticket],
         )
         row = await cursor.fetchone()
         if row is None:
             raise LostLease(f"Ticket {ticket} for run {run_id} is too old")
-        seq: int = row[0]
+        seq, worker = row
         await actions.update(connection, run_id, event)
         await connection.execute(
-            "INSERT INTO events (run_id, seq, data, ticket) VALUES (%s, %s, %s, %s)",
-            [run_id, seq, to_json(event), ticket],
+            "INSERT INTO events (run_id, seq, data, ticket, worker) VALUES (%s, %s, %s, %s, %s)",
+            [run_id, seq, to_json(event), ticket, worker],
         )
     return seq
 
@@ -73,15 +73,18 @@ async def claim(
     now: datetime,
     lease: timedelta = LEASE,
     agents: Collection[str] | None = None,
+    worker: str | None = None,
 ) -> tuple[UUID, str, int] | None:
     """Borrows the run that has waited longest. Returns its id, its agent and a ticket.
 
-    With a list of agents, it only takes a run of one of them.
+    With a list of agents, it only takes a run of one of them. The worker's name is saved with
+    everything that happens in the run until somebody else has it.
 
     Two workers that ask at the same moment never get the same run. None means no run is ready.
     """
     cursor = await connection.execute(
-        "UPDATE runs SET lease_ends_at = %(now)s + %(lease)s, ticket = ticket + 1"
+        "UPDATE runs SET lease_ends_at = %(now)s + %(lease)s, ticket = ticket + 1,"
+        " worker = %(worker)s, heard_at = %(now)s"
         " WHERE id = ("
         "  SELECT id FROM runs"
         "  WHERE status = 'ready'"  # there's something to do
@@ -92,7 +95,12 @@ async def claim(
         "  FOR UPDATE SKIP LOCKED"  # don't wait for a run that someone is taking right now
         " )"
         " RETURNING id, agent, ticket",
-        {"now": now, "lease": lease, "agents": None if agents is None else list(agents)},
+        {
+            "now": now,
+            "lease": lease,
+            "agents": None if agents is None else list(agents),
+            "worker": worker,
+        },
     )
     return await cursor.fetchone()
 
@@ -102,8 +110,8 @@ async def renew(
 ) -> None:
     """Borrows the run for longer, because its worker is still busy."""
     cursor = await connection.execute(
-        "UPDATE runs SET lease_ends_at = %s + %s WHERE id = %s AND ticket = %s",
-        [now, lease, run_id, ticket],
+        "UPDATE runs SET lease_ends_at = %s + %s, heard_at = %s WHERE id = %s AND ticket = %s",
+        [now, lease, now, run_id, ticket],
     )
     if cursor.rowcount == 0:
         raise LostLease(f"Ticket {ticket} for run {run_id} is too old")
@@ -127,7 +135,8 @@ async def put_back(
     first. Does nothing if another worker has the run.
     """
     await connection.execute(
-        "UPDATE runs SET lease_ends_at = NULL, wake_at = %s WHERE id = %s AND ticket = %s",
+        "UPDATE runs SET lease_ends_at = NULL, worker = NULL, heard_at = NULL, wake_at = %s"
+        " WHERE id = %s AND ticket = %s",
         [wake_at, run_id, ticket],
     )
 
@@ -144,9 +153,11 @@ async def decide(
     """
     saved: list[tuple[int, Event]] = []
     async with connection.transaction():
-        # Like a claim. Other people wait here until we're done, and then see what we've saved.
+        # Like a claim, but not by a worker. Other people wait here until we're done, and then see
+        # what we've saved.
         cursor = await connection.execute(
-            "UPDATE runs SET ticket = ticket + 1 WHERE id = %s RETURNING ticket", [run_id]
+            "UPDATE runs SET ticket = ticket + 1, worker = NULL WHERE id = %s RETURNING ticket",
+            [run_id],
         )
         row = await cursor.fetchone()
         if row is None:

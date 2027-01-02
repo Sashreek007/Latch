@@ -6,6 +6,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 export LATCH_LEASE=5 # seconds, so that you don't have to wait for 30
+unset LATCH_WORKER # so that the worker's name is its process number, which kill needs
 folder=$(mktemp -d)
 touch "$folder"/{service,first,second}
 trap 'kill $(jobs -p) 2> /dev/null || true; rm -r "$folder"' EXIT

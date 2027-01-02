@@ -149,7 +149,7 @@ async def test_the_others_finish_the_run_of_a_killed_worker(
 ) -> None:
     run_ids = await start_runs(database, 10)
     victim = await start_worker("tests.stuck")
-    await asyncio.gather(start_worker("tests.slow"), start_worker("tests.slow"))
+    helpers = await asyncio.gather(start_worker("tests.slow"), start_worker("tests.slow"))
 
     # As long as it's alive, nobody else gets its run. That's its heartbeat.
     await wait_until_left(database, 1)
@@ -163,6 +163,15 @@ async def test_the_others_finish_the_run_of_a_killed_worker(
 
     await wait_until_left(database, 0)
     assert await check(database, run_ids) == 1  # the question that the killed worker had asked
+
+    # The log says who did what, by the number of each worker's process.
+    cursor = await database.execute(
+        "SELECT seq, worker FROM events WHERE run_id = %s ORDER BY seq", [run_id]
+    )
+    [begin, *first, (_, next_one), _] = (await cursor.fetchall())[: events + 2]
+    assert begin == (1, None)
+    assert {worker for _, worker in first} == {str(victim.process.pid)}
+    assert next_one in {str(helper.process.pid) for helper in helpers}
 
 
 async def test_a_frozen_worker_wakes_up_too_late(
