@@ -34,6 +34,7 @@ from latch.tools.tool import Tool, WrongRequest, find, read_arguments
 
 LOOK_AGAIN = 1  # seconds, when there was nothing to claim
 LOOK_LATER = timedelta(minutes=1)  # when a run has an error that can't even be saved
+SEND_WITHIN = timedelta(seconds=5)  # after it was saved as sent. Later could be too late.
 
 
 @dataclass(frozen=True)
@@ -239,24 +240,13 @@ async def do(
                 return await turn.save(state, RunWaiting(reason=reason))
 
     call = partial(tool, **arguments)
-    now = await turn.clock.now()
-    sent = ActionSent(action_id=action_id)
-    if tool.key_lifetime is not None:
-        # The service has known the key since the first try, so that's when its time began.
-        key_until = state.key_until if unsure else now + tool.key_lifetime
-        sent = ActionSent(action_id=action_id, key_until=key_until)
-        call = partial(call, key)
-        if unsure:
-            call = partial(try_again, call)
-    if tool.late_window is not None:
-        sent = ActionSent(action_id=action_id, certain_at=now + tool.late_window)
-        call = partial(call, key)
-
     try:
         if tool.kind == "local":
             await do_here(turn, state, action_id, partial(call, turn.connection))
+        elif tool.kind in ("keyed", "lookup"):
+            await do_outside(turn, state, action_id, tool, partial(call, key))
         else:
-            await do_outside(turn, state, sent, call)
+            await do_outside(turn, state, action_id, tool, call)
     except (DidNotHappen, Refused) as no:  # the model decides what to do next
         outcome = "refused" if isinstance(no, Refused) else "did_not_happen"
         await turn.save(state, ActionSettled(action_id=action_id, outcome=outcome, result=str(no)))
@@ -282,19 +272,30 @@ async def do_here(
 
 
 async def do_outside(
-    turn: Turn, state: RunState, sent: ActionSent, call: Callable[[], Awaitable[str]]
+    turn: Turn, state: RunState, action_id: str, tool: Tool, call: Callable[[], Awaitable[str]]
 ) -> None:
     """Writes it down first, so that a crash leaves a trace."""
+    sent = ActionSent(action_id=action_id)
+    again = state.action_status == "unsure"
+    now = await turn.clock.now()
+    latest = now + SEND_WITHIN
+    if tool.key_lifetime is not None:
+        # The service has known the key since the first try, so that's when its time began.
+        key_until = state.key_until if again else now + tool.key_lifetime
+        sent = ActionSent(action_id=action_id, key_until=key_until)
+    if tool.late_window is not None:
+        sent = ActionSent(action_id=action_id, certain_at=latest + tool.late_window)
     await turn.save(state, sent)
-    await turn.save(state, happened(sent.action_id, await call()))
 
-
-async def try_again(call: Callable[[], Awaitable[str]]) -> str:
-    """This try may know that it didn't happen, but it can't speak for the ones before."""
     try:
-        return await call()
+        if await turn.clock.now() > latest:  # maybe the computer was asleep
+            raise DidNotHappen("It wasn't sent, because the worker stood still for too long")
+        result = await call()
     except DidNotHappen as no:
-        raise StillUnsure(f"Only this try is certain that it didn't happen: {no}") from no
+        if again and tool.kind == "keyed":  # this try can't speak for the ones before
+            raise StillUnsure(f"Only this try is certain that it didn't happen: {no}") from no
+        raise
+    await turn.save(state, happened(action_id, result))
 
 
 def as_tool(model: ScriptedModel, events: Sequence[Event]) -> Tool:

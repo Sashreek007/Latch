@@ -32,6 +32,7 @@ from latch.worker.loop import Agent, take_a_turn
 from tests.helpers import NOON, PretendClock, after, ignore, running, stop, work_for
 
 WINDOW = 60  # seconds
+WAIT = 5 + WINDOW  # it's sent at most 5 seconds after it was saved as sent
 STARTED = RunStarted(agent="replacements", task="My mug arrived broken")
 SHIP = UseTool(tool="ship", arguments={"order": 1042})
 ANSWER = Answer(text="A new mug is on its way.")
@@ -39,7 +40,7 @@ ANSWER = Answer(text="A new mug is on its way.")
 
 def sent(seconds: float = 0, action_id: str = "a2") -> ActionSent:
     """What is saved before a try that begins this many seconds after noon."""
-    return ActionSent(action_id=action_id, certain_at=after(seconds + WINDOW))
+    return ActionSent(action_id=action_id, certain_at=after(seconds + WAIT))
 
 
 def unsure(reason: str = "TimeoutError()") -> ActionUnsure:
@@ -99,7 +100,7 @@ class SlowWarehouse:
         return [key for key, time in self.arrives if time <= self.clock.time]
 
 
-@pytest.mark.parametrize("seconds", [0.5, 30, 59.5, WINDOW])
+@pytest.mark.parametrize("seconds", [0.5, 30, WINDOW, WAIT])
 async def test_a_slow_request_is_only_one_mug(database: AsyncConnection, seconds: float) -> None:
     run_id = await start(database, STARTED, NOON)
     clock = PretendClock()
@@ -108,7 +109,7 @@ async def test_a_slow_request_is_only_one_mug(database: AsyncConnection, seconds
 
     assert await history(database, run_id) == [*BEFORE, sent(), unsure(), settled(), *AFTER]
     assert warehouse.shipped() == [f"{run_id}-a2"]
-    assert warehouse.asked == [(f"{run_id}-a2", 1042, after(WINDOW))]  # once, and not too early
+    assert warehouse.asked == [(f"{run_id}-a2", 1042, after(WAIT))]  # once, and not too early
 
 
 async def test_a_lost_request_is_sent_again(database: AsyncConnection) -> None:
@@ -117,11 +118,11 @@ async def test_a_lost_request_is_sent_again(database: AsyncConnection) -> None:
     warehouse = SlowWarehouse(clock, [None, 30])
     await work_for(300, database, clock, warehouse.agent())
 
-    second = sent(WINDOW)  # its own time begins when it's sent
+    second = sent(WAIT)  # its own time begins when it's sent
     events = [*BEFORE, sent(), unsure(), second, unsure(), settled(), *AFTER]
     assert await history(database, run_id) == events
     assert warehouse.shipped() == [f"{run_id}-a2"]
-    assert [time for _, _, time in warehouse.asked] == [after(WINDOW), after(2 * WINDOW)]
+    assert [time for _, _, time in warehouse.asked] == [after(WAIT), after(2 * WAIT)]
 
 
 async def test_nobody_is_held_while_a_run_waits(database: AsyncConnection) -> None:
@@ -136,9 +137,9 @@ async def test_nobody_is_held_while_a_run_waits(database: AsyncConnection) -> No
     assert (await history(database, other)) == [*BEFORE, sent(), settled(), *AFTER]
     statuses = {run_id: status for run_id, _, _, status in await overview(database, clock.time)}
     assert statuses == {slow: "asleep", other: "done"}
-    clock.time = after(WINDOW - 0.001)
+    clock.time = after(WAIT - 0.001)
     assert not await take_a_turn(database, clock, LEASE, lambda name: agent, ignore, stop)
-    clock.time = after(WINDOW)
+    clock.time = after(WAIT)
     assert await take_a_turn(database, clock, LEASE, lambda name: agent, ignore, stop)
     assert (await history(database, slow))[-1] == settled()
 
@@ -154,7 +155,7 @@ async def test_a_crash_is_the_same_as_silence(database: AsyncConnection) -> None
 
     crashed = [*BEFORE, sent(), unsure("It was sent, but no result was saved")]
     assert await history(database, arrived) == [*crashed, settled(), *AFTER]
-    assert await history(database, lost) == [*crashed, sent(WINDOW), settled(), *AFTER]
+    assert await history(database, lost) == [*crashed, sent(WAIT), settled(), *AFTER]
     assert sorted(warehouse.shipped()) == sorted([f"{arrived}-a2", f"{lost}-a2"])
 
 
@@ -192,7 +193,7 @@ async def test_after_not_found_a_clear_answer_counts(
     await work_for(200, database, clock, warehouse.agent())
 
     no = ActionSettled.model_validate({"action_id": "a2", "outcome": outcome, "result": str(error)})
-    events = [*BEFORE, sent(), unsure(), sent(WINDOW), no, *AFTER]
+    events = [*BEFORE, sent(), unsure(), sent(WAIT), no, *AFTER]
     assert await history(database, run_id) == events
 
 
