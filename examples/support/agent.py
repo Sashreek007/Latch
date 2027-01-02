@@ -7,6 +7,7 @@ from examples.support.tools import (
     send_email,
     ship_replacement,
 )
+from latch.core.money import usd
 from latch.core.steps import Answer, UseTool
 from latch.models.scripted import ScriptedModel
 from latch.worker.loop import Agent
@@ -39,12 +40,13 @@ refunds = Agent(
     name="refunds",
     model=ScriptedModel(
         [
-            UseTool(tool="refund", arguments={"order": 1042, "dollars": 8}),
+            UseTool(tool="refund", arguments={"order": 1042, "amount": "8.00"}),
             Answer(text="You get your $8 back."),
         ],
         wait=1,
     ),
     tools=[refund],
+    budgets={"refunds": usd("300")},
 )
 
 replacements = Agent(
@@ -77,7 +79,7 @@ everything = Agent(
         [
             UseTool(tool="look_up_order", arguments={"order": 1042}),
             UseTool(tool="add_note", arguments={"order": 1042, "text": "The handle is broken"}),
-            UseTool(tool="refund", arguments={"order": 1042, "dollars": 8}),
+            UseTool(tool="refund", arguments={"order": 1042, "amount": "8.00"}),
             UseTool(tool="ship_replacement", arguments={"order": 1042}),
             UseTool(tool="send_email", arguments={"order": 1042, "text": "Sorry for the mug!"}),
             Answer(text="You get your $8 back, and a new mug is on its way."),
@@ -85,4 +87,5 @@ everything = Agent(
         wait=1,
     ),
     tools=[look_up_order, add_note, refund, ship_replacement, send_email],
+    budgets={"refunds": usd("300")},
 )

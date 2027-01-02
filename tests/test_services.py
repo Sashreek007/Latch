@@ -19,28 +19,31 @@ def payments() -> Iterator[httpx.Client]:
         yield client
 
 
-def refund(payments: httpx.Client, key: str, order: int, dollars: int = 8) -> httpx.Response:
-    asked = {"order": order, "dollars": dollars}
+def refund(payments: httpx.Client, key: str, order: int, amount: str = "8.00") -> httpx.Response:
+    asked = {"order": order, "amount": amount}
     return payments.post("/refunds", json=asked, headers={"Idempotency-Key": key})
 
 
 def test_a_refund_with_a_known_key_changes_nothing(payments: httpx.Client) -> None:
-    first = refund(payments, "k1", order=1043, dollars=20)
+    first = refund(payments, "k1", order=1043, amount="20.00")
     second = refund(payments, "k2", order=1042)
-    assert (first.status_code, first.json()) == (200, {"id": "r1", "order": 1043, "dollars": 20})
-    assert second.json() == {"id": "r2", "order": 1042, "dollars": 8}
+    assert (first.status_code, first.json()) == (
+        200,
+        {"id": "r1", "order": 1043, "amount": "20.00"},
+    )
+    assert second.json() == {"id": "r2", "order": 1042, "amount": "8.00"}
 
-    again = refund(payments, "k1", order=1043, dollars=20)
+    again = refund(payments, "k1", order=1043, amount="20.00")
     assert (again.status_code, again.json()) == (200, first.json())
     assert refund(payments, "k3", order=1042).json()["id"] == "r3"  # a new key is a new refund
     assert [done["order"] for done in payments.get("/").json()] == [1043, 1042, 1042]
 
 
 def test_a_key_belongs_to_one_refund(payments: httpx.Client) -> None:
-    refund(payments, "k1", order=1042, dollars=8)
-    other = refund(payments, "k1", order=1042, dollars=9)
+    refund(payments, "k1", order=1042, amount="8.00")
+    other = refund(payments, "k1", order=1042, amount="9.00")
     assert (other.status_code, other.json()["error"]) == (422, "This key belongs to another refund")
-    without = payments.post("/refunds", json={"order": 1042, "dollars": 8})
+    without = payments.post("/refunds", json={"order": 1042, "amount": "8.00"})
     assert (without.status_code, without.json()["error"]) == (400, "There's no Idempotency-Key")
     assert len(payments.get("/").json()) == 1
 

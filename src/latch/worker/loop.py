@@ -2,9 +2,9 @@
 
 import asyncio
 import random
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from contextlib import suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from functools import partial
 from uuid import UUID
@@ -18,11 +18,13 @@ from latch.core.events import (
     ActionSettled,
     ActionUnsure,
     Event,
+    Hold,
     RunFinished,
     RunStopped,
     RunWaiting,
     TryFailed,
 )
+from latch.core.money import Money
 from latch.core.retry import pause
 from latch.core.settle import AskPerson, LookUp, SendAgain, WaitUntil, settle
 from latch.core.state import RunState, apply, fold
@@ -42,6 +44,7 @@ class Agent:
     name: str
     model: ScriptedModel
     tools: Sequence[Tool]
+    budgets: Mapping[str, Money] = field(default_factory=dict[str, Money])  # for each run
 
     def __post_init__(self) -> None:
         names = [tool.name for tool in self.tools]
@@ -239,14 +242,17 @@ async def do(
             case AskPerson(reason):
                 return await turn.save(state, RunWaiting(reason=reason))
 
+    # A later try doesn't need more money. The action happens once at most, so it costs that once.
+    hold = None if unsure else tool.cost(arguments)
+
     call = partial(tool, **arguments)
     try:
         if tool.kind == "local":
             await do_here(turn, state, action_id, partial(call, turn.connection))
         elif tool.kind in ("keyed", "lookup"):
-            await do_outside(turn, state, action_id, tool, partial(call, key))
+            await do_outside(turn, state, action_id, tool, hold, partial(call, key))
         else:
-            await do_outside(turn, state, action_id, tool, call)
+            await do_outside(turn, state, action_id, tool, hold, call)
     except (DidNotHappen, Refused) as no:  # the model decides what to do next
         outcome = "refused" if isinstance(no, Refused) else "did_not_happen"
         await turn.save(state, ActionSettled(action_id=action_id, outcome=outcome, result=str(no)))
@@ -272,19 +278,24 @@ async def do_here(
 
 
 async def do_outside(
-    turn: Turn, state: RunState, action_id: str, tool: Tool, call: Callable[[], Awaitable[str]]
+    turn: Turn,
+    state: RunState,
+    action_id: str,
+    tool: Tool,
+    hold: Hold | None,
+    call: Callable[[], Awaitable[str]],
 ) -> None:
     """Writes it down first, so that a crash leaves a trace."""
-    sent = ActionSent(action_id=action_id)
     again = state.action_status == "unsure"
     now = await turn.clock.now()
     latest = now + SEND_WITHIN
+    key_until, certain_at = None, None
     if tool.key_lifetime is not None:
         # The service has known the key since the first try, so that's when its time began.
         key_until = state.key_until if again else now + tool.key_lifetime
-        sent = ActionSent(action_id=action_id, key_until=key_until)
     if tool.late_window is not None:
-        sent = ActionSent(action_id=action_id, certain_at=latest + tool.late_window)
+        certain_at = latest + tool.late_window
+    sent = ActionSent(action_id=action_id, key_until=key_until, certain_at=certain_at, hold=hold)
     await turn.save(state, sent)
 
     try:
@@ -305,4 +316,4 @@ def as_tool(model: ScriptedModel, events: Sequence[Event]) -> Tool:
         return (await model.ask(events)).model_dump_json()
 
     arguments = read_arguments(ask, "read")
-    return Tool(MODEL, "read", "", arguments, ask, None, None, None)
+    return Tool(MODEL, "read", "", arguments, ask)

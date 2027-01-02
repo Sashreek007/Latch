@@ -62,7 +62,8 @@ async def test_everything_happens_once(
         tools=[dies_once(look_up_order), dies_once(add_note), *others],
     )
     clock = PretendClock()
-    run_id = await start(database, RunStarted(agent="everything", task="It's broken"), NOON)
+    started = RunStarted(agent="everything", task="It's broken", budgets=dict(everything.budgets))
+    run_id = await start(database, started, NOON)
 
     for _ in range(2):  # in the order lookup, and in the note
         with pytest.raises(SystemExit):
@@ -84,7 +85,7 @@ async def test_everything_happens_once(
     assert [event.result for event in settled[1::2]] == [
         "One blue mug, delivered",
         "Noted for order 1042",
-        "Refund r1: $8 for order 1042",
+        "Refund r1: $8.00 for order 1042",
         "Parcel p1: a new mug for order 1042",
         "A person looked, and it happened",
     ]

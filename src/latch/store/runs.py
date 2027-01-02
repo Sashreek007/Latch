@@ -8,7 +8,7 @@ from psycopg import AsyncConnection
 
 from latch.core.events import Event, RunStarted, from_json, to_json
 from latch.core.state import RunState, Status, apply, fold
-from latch.store import actions
+from latch.store import actions, budgets
 
 LEASE = timedelta(seconds=30)  # how long a worker borrows a run, if nobody says otherwise
 
@@ -18,13 +18,14 @@ class LostLease(Exception):
 
 
 async def start(connection: AsyncConnection, started: RunStarted, now: datetime) -> UUID:
-    """Saves a new run with its first event, and returns the run's id."""
+    """Saves a new run with its first event and its budgets, and returns the run's id."""
     run_id = uuid4()
     async with connection.transaction():
         await connection.execute(
             "INSERT INTO runs (id, agent, status, wake_at) VALUES (%s, %s, 'ready', %s)",
             [run_id, started.agent, now],
         )
+        await budgets.create(connection, run_id, started.budgets)
         await append(connection, run_id, 0, started, "ready")  # nobody has claimed it yet
     return run_id
 
@@ -32,10 +33,10 @@ async def start(connection: AsyncConnection, started: RunStarted, now: datetime)
 async def append(
     connection: AsyncConnection, run_id: UUID, ticket: int, event: Event, status: Status
 ) -> int:
-    """Saves the event, its action and the run's new status, all or nothing.
+    """Saves the event, its action, its money and the run's new status, all or nothing.
 
-    Returns the event's number. Raises LostLease if another worker has the run, and WrongMove if
-    the action can't go there from where it is.
+    Returns the event's number. Raises LostLease if another worker has the run, WrongMove if the
+    action can't go there from where it is, and NotEnough if there's no money left for it.
     """
     async with connection.transaction():
         # Anyone else who wants a number for this run waits here until we're done.

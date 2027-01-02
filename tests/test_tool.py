@@ -8,6 +8,8 @@ from psycopg import AsyncConnection
 from pydantic import JsonValue
 
 from latch.core.actions import Found, NotFound
+from latch.core.events import Hold
+from latch.core.money import Money, usd
 from latch.tools.tool import Tool, WrongRequest, find, tool
 
 
@@ -205,6 +207,75 @@ def test_wrong_arguments_are_explained(wrong: dict[str, JsonValue], problem: str
 def test_a_missing_argument_is_explained() -> None:
     with pytest.raises(WrongRequest, match="refund.*order: Field required; day: Field required"):
         refund.check({"amount": 8.5})
+
+
+ONE_DOLLAR = usd("1.00")
+
+
+@tool(kind="blind")
+async def give(order: int, amount: Money, tip: Money = ONE_DOLLAR) -> str:
+    return ""
+
+
+async def give_one(order: int, amount: Money) -> str:
+    return ""
+
+
+def test_the_model_writes_dollars_and_the_tool_gets_money() -> None:
+    assert give.check({"order": 1042, "amount": "220.00"}) == {
+        "order": 1042,
+        "amount": 220_000_000,
+        "tip": 1_000_000,
+    }
+    assert give.check({"order": 1, "amount": "8", "tip": "0.50"})["tip"] == 500_000
+
+
+def test_a_tool_says_what_it_costs() -> None:
+    pays = tool(kind="blind", spends="tips")(give_one)
+    assert pays.cost(pays.check({"order": 1042, "amount": "8.50"})) == Hold(
+        budget="tips", amount=usd("8.50")
+    )
+    assert give.cost(give.check({"order": 1042, "amount": "8.50"})) is None
+
+
+def test_what_a_tool_costs_has_to_be_clear() -> None:
+    for function in (give.function, count_mugs.function):  # two amounts, and none
+        problem = f"{function.__name__} spends 'tips', so it needs one argument with Money"
+        with pytest.raises(ValueError, match=problem):
+            tool(kind="blind", spends="tips")(function)
+
+    async def note(connection: AsyncConnection, amount: Money) -> str:
+        return ""
+
+    with pytest.raises(ValueError, match="note is 'local', so it can't spend a budget"):
+        tool(kind="local", spends="tips")(note)
+
+
+@pytest.mark.parametrize(
+    ("amount", "problem"),
+    [
+        ("about 20", 'amount: .*Write dollars like "8.50"'),
+        (220, "amount: Input should be a valid string"),  # dollars, or millionths?
+        (8.5, "amount: Input should be a valid string"),
+        (None, "amount: Input should be a valid string"),
+    ],
+)
+def test_an_unclear_amount_goes_back_to_the_model(amount: JsonValue, problem: str) -> None:
+    with pytest.raises(WrongRequest, match=f"give.*{problem}"):
+        give.check({"order": 1042, "amount": amount})
+
+
+def test_money_cant_be_hidden_in_another_type() -> None:
+    async def maybe(amount: Money | None) -> str:
+        return ""
+
+    async def many(order: int, amount: dict[str, list[Money]]) -> str:
+        return ""
+
+    for function in (maybe, many):
+        problem = f"{function.__name__} can only use Money alone, for amount"
+        with pytest.raises(ValueError, match=problem):
+            tool(kind="blind")(function)
 
 
 def test_finds_a_tool_by_its_name() -> None:
