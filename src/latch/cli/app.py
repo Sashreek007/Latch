@@ -277,7 +277,7 @@ def help_a_run(run_id: UUID, choose: Callable[[RunState], Sequence[Event]]) -> N
         async with await connect() as connection:
             now = await PostgresClock(connection).now()
             try:
-                saved = await decide(connection, run_id, now, choose)
+                saved = await decide(connection, run_id, now, choose, by="terminal")
             except (LookupError, NoQuestion) as error:
                 fail(str(error))
         for number, event in saved:
@@ -386,10 +386,12 @@ def describe(number: int, event: Event) -> str:
             text = reason
         case RunWaiting(reason=reason) | RunStopped(reason=reason):
             text = reason
-        case PersonDecided(budget=str(budget), added=int(added)):
-            text = f"go_on with ${in_dollars(Money(added))} more for {budget}"
-        case PersonDecided(decision=decision, action_id=action_id):
+        case PersonDecided(decision=decision, action_id=action_id, added=added, by=by):
             text = f"{decision} {action_id}" if action_id else decision
+            if added is not None:
+                text += f" with ${in_dollars(added)} more for {event.budget}"
+            if by is not None:
+                text += f", by {by}"
         case RunFinished(answer=answer):
             text = f"{answer!r}"
     return f"{number:3}  {event.type:14}  {text}".rstrip()

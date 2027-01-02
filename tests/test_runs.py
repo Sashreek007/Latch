@@ -361,9 +361,10 @@ async def test_only_the_first_person_counts(database: AsyncConnection) -> None:
 
 async def test_after_an_answer_the_run_is_ready_at_once(database: AsyncConnection) -> None:
     run_id, ticket = await waiting_run(database)
-    saved = await decide(database, run_id, after(1), lambda state: answer(state, "a1", True))
-    events = answer(fold([STARTED, *WAITING]), "a1", True)
-    assert saved == [(6, events[0]), (7, events[1])]
+    saved = await decide(database, run_id, after(1), lambda state: answer(state, "a1", True), "Ann")
+    decided, settled = answer(fold([STARTED, *WAITING]), "a1", True)
+    assert saved == [(6, decided.model_copy(update={"by": "Ann"})), (7, settled)]
+    assert (await history(database, run_id))[5:] == [event for _, event in saved]
 
     await put_back(database, run_id, ticket, after(20))  # its old worker is a bit slow
     with pytest.raises(LostLease):

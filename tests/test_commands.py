@@ -245,7 +245,7 @@ async def test_says_how_to_give_a_run_more_money(database: AsyncConnection) -> N
     problem = "All runs share this money. Use: latch budget model DOLLARS\n"
     assert (wrong.exit_code, wrong.stderr) == (1, problem)
     more = await asyncio.to_thread(latch, "continue", str(mine), "--add", "0.50")
-    assert more.output == "  3  person_decided  go_on with $0.50 more for model\n"
+    assert more.output == "  3  person_decided  go_on with $0.50 more for model, by terminal\n"
 
 
 def test_a_run_that_got_more_money_is_finished(database: AsyncConnection) -> None:
@@ -274,7 +274,7 @@ async def test_a_person_can_answer(
     run_id = str(await add_run(database, *EMAIL, NOBODY_KNOWS))
     saved = (await asyncio.to_thread(latch, "answer", run_id, "a1", word)).output.splitlines()
     assert saved == [
-        f"  6  person_decided  {outcome} a1",
+        f"  6  person_decided  {outcome} a1, by terminal",
         f"  7  action_settled  {outcome}: {f'A person looked, and {looked}'!r}",
     ]
     assert (await asyncio.to_thread(latch, "show", run_id)).output.splitlines()[5:] == saved
@@ -312,10 +312,10 @@ async def test_a_person_can_approve_or_refuse(database: AsyncConnection) -> None
         assert (wrong.exit_code, wrong.stderr) == (1, problem)
 
     saved = (await asyncio.to_thread(latch, "approve", str(yes), "a1")).output
-    assert saved == "  4  person_decided  approved a1\n"
+    assert saved == "  4  person_decided  approved a1, by terminal\n"
     saved = (await asyncio.to_thread(latch, "refuse", str(no), "a1")).output
     assert saved.splitlines() == [
-        "  4  person_decided  refused a1",
+        "  4  person_decided  refused a1, by terminal",
         "  5  action_settled  refused: 'A person looked at it and said no. Nothing was sent.'",
     ]
     for word in ("approve", "refuse"):  # somebody else was faster
@@ -327,7 +327,7 @@ async def test_a_person_can_approve_or_refuse(database: AsyncConnection) -> None
 async def test_a_person_can_let_a_run_go_on(database: AsyncConnection) -> None:
     run_id = str(await add_run(database, CIRCLES))
     saved = (await asyncio.to_thread(latch, "continue", run_id)).output
-    assert saved == "  3  person_decided  go_on\n"
+    assert saved == "  3  person_decided  go_on, by terminal\n"
     assert (await asyncio.to_thread(latch, "show", run_id)).output.endswith(saved)
 
     again = await asyncio.to_thread(latch, "continue", run_id)

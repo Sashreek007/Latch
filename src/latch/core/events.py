@@ -138,6 +138,7 @@ class PersonDecided(BaseModel, frozen=True, extra="forbid"):
     fingerprint: str | None = None  # the yes only counts for exactly this
     budget: str | None = None  # the run may spend more from this one
     added: Money | None = None  # so much more
+    by: Text | None = None  # who it was, or None for the decisions from before
 
 
 class RunFinished(BaseModel, frozen=True, extra="forbid"):

@@ -6,7 +6,7 @@ from uuid import UUID, uuid4
 
 from psycopg import AsyncConnection
 
-from latch.core.events import Event, RunStarted, from_json, to_json
+from latch.core.events import Event, PersonDecided, RunStarted, from_json, to_json
 from latch.core.state import RunState, Status, apply, fold
 from latch.store import actions, budgets
 
@@ -146,10 +146,12 @@ async def decide(
     run_id: UUID,
     now: datetime,
     choose: Callable[[RunState], Sequence[Event]],
+    by: str | None = None,
 ) -> list[tuple[int, Event]]:
     """Saves what a person has decided, and makes the run ready. Returns the events' numbers too.
 
     `choose` gets the run's state and returns the events. If it raises an error, nothing changes.
+    `by` is the person's name. It's saved with the decision.
     """
     saved: list[tuple[int, Event]] = []
     async with connection.transaction():
@@ -165,6 +167,8 @@ async def decide(
         [ticket] = row
         state = fold(await history(connection, run_id))
         for event in choose(state):
+            if isinstance(event, PersonDecided):
+                event = event.model_copy(update={"by": by})
             state = apply(state, event)
             number = await append(connection, run_id, ticket, event, state.status)
             saved.append((number, event))
