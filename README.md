@@ -17,7 +17,7 @@ uv run latch work          # press Ctrl-C halfway, then type it again
 
 `latch work` keeps looking for runs until you press Ctrl-C. Then it finishes the step it's in and gives its run back, so another worker can carry on right away. Press Ctrl-C again to stop at once. If a worker crashes, its run has to wait up to 30 seconds.
 
-Before Latch uses a tool, it saves that it's about to. So if a worker dies in the middle, the next one knows that the tool may have been used. A tool that only reads is simply used again. A tool for a service that recognizes a repeat gets a key from Latch. It's the same key for every try, so the service does it only once. Any other tool could do harm the second time, so Latch doesn't use it again, and the run has to wait for a person.
+Before Latch uses a tool, it saves that it's about to. So if a worker dies in the middle, the next one knows that the tool may have been used. A tool that only reads is simply used again. A tool for a service that recognizes a repeat gets a key from Latch. It's the same key for every try, so the service does it only once. If the service can't do that, but can be asked what it did, Latch waits until the request can't arrive any more, and then asks. It only sends it again if the service doesn't know about it. Any other tool could do harm the second time, so Latch doesn't use it again, and the run has to wait for a person.
 
 A tool that writes to your own tables never has that problem, if they're in the database that Latch uses. Then its change and Latch's event are saved together, or not at all. The second example does that. It needs the shop's own table, so create it once:
 
@@ -46,6 +46,16 @@ Before you start the worker, tell the service to lose its next reply. It makes t
 ```bash
 curl -X POST http://127.0.0.1:8001/lose-next-reply
 curl http://127.0.0.1:8001   # what the service really did
+```
+
+The fourth example sends a new mug with a pretend warehouse. It would ship two mugs for two requests, so Latch has to ask it. Make the next request 30 seconds late, and see that Latch doesn't ask too early:
+
+```bash
+uv run python -m examples.services.warehouse
+curl -X POST http://127.0.0.1:8002/delay-next-request
+uv run latch start replacements "My mug arrived broken"
+uv run latch work
+curl http://127.0.0.1:8002   # only one parcel, after about a minute
 ```
 
 ## Working on it

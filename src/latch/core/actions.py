@@ -1,5 +1,6 @@
-"""Where an action can be, where it can go from there, and how a tool says no."""
+"""Where an action can be, where it can go from there, and what a tool can say about it."""
 
+from dataclasses import dataclass
 from typing import Literal
 
 ActionStatus = Literal["planned", "sent", "unsure", "settled"]
@@ -18,6 +19,18 @@ class DidNotHappen(Exception):
 
 class Refused(Exception):
     """A tool raises this if the service clearly said no. The model reads the message."""
+
+
+@dataclass(frozen=True)
+class Found:
+    """A lookup function returns this if the action happened. The model reads the result."""
+
+    result: str
+
+
+@dataclass(frozen=True)
+class NotFound:
+    """A lookup function returns this if the service doesn't know about the action."""
 
 
 class StillUnsure(Exception):

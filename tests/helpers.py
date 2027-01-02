@@ -1,7 +1,7 @@
 """Small things that more than one test file needs."""
 
 import asyncio
-from collections.abc import Generator
+from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -77,11 +77,24 @@ def stop(run_id: UUID, error: Exception) -> None:
 
 
 async def finish(
-    database: AsyncConnection, clock: PretendClock, agent: Agent, lease: timedelta = LEASE
+    database: AsyncConnection,
+    clock: PretendClock,
+    agent: Agent,
+    lease: timedelta = LEASE,
+    saved: Callable[[UUID, int, Event], None] = ignore,
 ) -> None:
     """Works until there's nothing left to claim."""
-    while await take_a_turn(database, clock, lease, lambda name: agent, ignore, stop):
+    while await take_a_turn(database, clock, lease, lambda name: agent, saved, stop):
         pass
+
+
+async def work_for(
+    seconds: int, database: AsyncConnection, clock: PretendClock, agent: Agent
+) -> None:
+    """After an error a run sleeps. So the clock moves on until nobody has anything to do."""
+    for _ in range(seconds):
+        await finish(database, clock, agent)
+        clock.advance(1)
 
 
 @contextmanager

@@ -26,6 +26,7 @@ EVENTS = [
     ActionPlanned(action_id="a2", tool="odd", arguments={"a": [1.5, None, {"b": True}]}),
     ActionSent(action_id="a1"),
     ActionSent(action_id="a1", key_until=datetime(2030, 1, 1, 12, 30, 0, 5, tzinfo=UTC)),
+    ActionSent(action_id="a1", certain_at=datetime(2030, 1, 1, 12, 30, 0, 5, tzinfo=UTC)),
     ActionSettled(action_id="a1", outcome="happened", result='He said "thanks" 💙\n'),
     ActionUnsure(action_id="a1", reason="TimeoutError()"),
     TryFailed(reason="ValueError()"),

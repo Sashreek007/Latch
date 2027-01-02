@@ -7,7 +7,7 @@ from typing import Any
 import httpx
 from psycopg import AsyncConnection
 
-from latch.core.actions import Refused
+from latch.core.actions import Found, NotFound, Refused
 from latch.tools.tool import tool
 
 ORDERS = {
@@ -17,14 +17,15 @@ ORDERS = {
 
 # Each of these is a program of its own. They're in examples/services.
 PAYMENTS = os.environ.get("PAYMENTS_URL") or "http://127.0.0.1:8001"
+WAREHOUSE = os.environ.get("WAREHOUSE_URL") or "http://127.0.0.1:8002"
 
 TIMEOUT = 5  # seconds. After that we stop waiting, and then nobody knows if it happened.
 
 
-async def post(url: str, body: dict[str, Any], headers: dict[str, str]) -> Any:
-    """Sends something to a service, and returns its reply."""
+async def call(method: str, url: str, **more: Any) -> Any:
+    """Sends a request to a service, and returns its reply."""
     async with httpx.AsyncClient(timeout=TIMEOUT) as client:
-        reply = await client.post(url, json=body, headers=headers)
+        reply = await client.request(method, url, **more)
     if reply.is_client_error:  # 400 to 499: it understood us, and said no
         raise Refused(reply.json()["error"])
     reply.raise_for_status()  # 500 and more: it broke, and maybe after it had done the work
@@ -53,5 +54,23 @@ async def add_note(connection: AsyncConnection, order: int, text: str) -> str:
 async def refund(key: str, order: int, dollars: int) -> str:
     """Give a customer their money back."""
     asked = {"order": order, "dollars": dollars}
-    done = await post(f"{PAYMENTS}/refunds", asked, {"Idempotency-Key": key})
+    headers = {"Idempotency-Key": key}
+    done = await call("POST", f"{PAYMENTS}/refunds", json=asked, headers=headers)
     return f"Refund {done['id']}: ${dollars} for order {order}"
+
+
+async def find_parcel(key: str, order: int) -> Found | NotFound:
+    """Ask the warehouse if it has shipped a mug for this key."""
+    parcels = await call("GET", f"{WAREHOUSE}/shipments", params={"reference": key})
+    if not parcels:
+        return NotFound()
+    return Found(f"Parcel {parcels[0]['id']}: a new mug for order {order}")
+
+
+# We give up after 5 seconds, but the request can still arrive later. After a minute, it can't.
+@tool(kind="lookup", lookup=find_parcel, late_window=timedelta(minutes=1))
+async def ship_replacement(key: str, order: int) -> str:
+    """Send the customer a new mug."""
+    asked = {"order": order, "reference": key}
+    parcel = await call("POST", f"{WAREHOUSE}/shipments", json=asked)
+    return f"Parcel {parcel['id']}: a new mug for order {order}"

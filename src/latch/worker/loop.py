@@ -5,13 +5,13 @@ import random
 from collections.abc import Awaitable, Callable, Sequence
 from contextlib import suppress
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import datetime, timedelta
 from functools import partial
 from uuid import UUID
 
 from psycopg import AsyncConnection, OperationalError
 
-from latch.core.actions import DidNotHappen, Refused, StillUnsure
+from latch.core.actions import DidNotHappen, Found, Refused, StillUnsure
 from latch.core.events import (
     ActionPlanned,
     ActionSent,
@@ -24,7 +24,7 @@ from latch.core.events import (
     TryFailed,
 )
 from latch.core.retry import pause
-from latch.core.settle import AskPerson, settle
+from latch.core.settle import AskPerson, LookUp, SendAgain, WaitUntil, settle
 from latch.core.state import RunState, apply, fold
 from latch.core.steps import MODEL, Do, Doubt, Finish, Plan, Stop, Wait, next_step
 from latch.models.scripted import ScriptedModel
@@ -34,6 +34,7 @@ from latch.tools.tool import Tool, WrongRequest, find, read_arguments
 
 LOOK_AGAIN = 1  # seconds, when there was nothing to claim
 LOOK_LATER = timedelta(minutes=1)  # when a run has an error that can't even be saved
+SEND_WITHIN = timedelta(seconds=5)  # after it was saved as sent. Later could be too late.
 
 
 @dataclass(frozen=True)
@@ -115,7 +116,7 @@ async def take_a_turn(
     try:
         async with asyncio.TaskGroup() as tasks:
             heartbeat = tasks.create_task(keep_lease(connection, clock, lease, run_id, ticket))
-            await step(turn, find_agent(agent_name))
+            wake_at = await step(turn, find_agent(agent_name))
             heartbeat.cancel()
     except ExceptionGroup as group:
         # A TaskGroup wraps every error, so take it out again.
@@ -125,7 +126,7 @@ async def take_a_turn(
         await put_back(connection, run_id, ticket, await clock.now())
         raise
 
-    await put_back(connection, run_id, ticket, await clock.now())
+    await put_back(connection, run_id, ticket, wake_at or await clock.now())
     return True
 
 
@@ -169,8 +170,11 @@ async def keep_lease(
         await renew(connection, run_id, ticket, await clock.now(), lease)
 
 
-async def step(turn: Turn, agent: Agent) -> None:
-    """Does the next step and saves it. Does nothing if the run is over."""
+async def step(turn: Turn, agent: Agent) -> datetime | None:
+    """Does the next step and saves it. Does nothing if the run is over.
+
+    If it's too early for the next step, this returns when it isn't any more.
+    """
     events = await history(turn.connection, turn.run_id)
     state = fold(events)
 
@@ -183,7 +187,7 @@ async def step(turn: Turn, agent: Agent) -> None:
             reason = "It was sent, but no result was saved"
             await turn.save(state, ActionUnsure(action_id=action_id, reason=reason))
         case Do(action, unsure):
-            await do(turn, agent, events, state, action, unsure)
+            return await do(turn, agent, events, state, action, unsure)
         case Wait(reason):
             await turn.save(state, RunWaiting(reason=reason))
         case Finish(answer):
@@ -192,6 +196,7 @@ async def step(turn: Turn, agent: Agent) -> None:
             await turn.save(state, RunStopped(reason=reason))
         case None:
             pass
+    return None
 
 
 async def do(
@@ -201,43 +206,55 @@ async def do(
     state: RunState,
     action: ActionPlanned,
     unsure: bool,
-) -> None:
-    """Checks the action, does it in the way that fits its kind, and saves how it ended."""
+) -> datetime | None:
+    """Checks the action, does it in the way that fits its kind, and saves how it ended.
+
+    If an earlier try may still arrive, this does nothing and returns when that's over.
+    """
     action_id = action.action_id
     try:
         tools = [as_tool(agent.model, events)] if action.tool == MODEL else agent.tools
         tool = find(tools, action.tool)
-        call = partial(tool, **tool.check(action.arguments))
+        arguments = tool.check(action.arguments)
     except WrongRequest as problem:
         if unsure:  # somebody changed the tool after it was sent
             raise
         refused = ActionSettled(action_id=action_id, outcome="refused", result=str(problem))
         return await turn.save(state, refused)
 
-    now = await turn.clock.now()
+    # Never change how a key is made. Runs that are in the middle of a try would get a new one.
+    key = f"{turn.run_id}-{action_id}"
     if unsure:
-        todo = settle(tool.name, tool.kind, state.key_until, now)
-        if isinstance(todo, AskPerson):
-            return await turn.save(state, RunWaiting(reason=todo.reason))
+        match settle(tool.name, tool.kind, state, await turn.clock.now()):
+            case SendAgain():
+                pass
+            case WaitUntil(time):
+                return time
+            case LookUp():
+                assert tool.lookup is not None  # every tool of this kind has one
+                answer = await tool.lookup(key, **arguments)
+                if isinstance(answer, Found):
+                    return await turn.save(state, happened(action_id, answer.result))
+                # It wasn't found, and it can't arrive any more. So go on, and send it again.
+            case AskPerson(reason):
+                return await turn.save(state, RunWaiting(reason=reason))
 
-    sent = ActionSent(action_id=action_id)
-    if tool.key_lifetime is not None:
-        # Never change how a key is made. Runs that are in the middle of a try would get a new one.
-        call = partial(call, f"{turn.run_id}-{action_id}")
-        if unsure:
-            call = partial(try_again, call)
-        # The service has known the key since the first try, so that's when its time began.
-        key_until = state.key_until if unsure else now + tool.key_lifetime
-        sent = ActionSent(action_id=action_id, key_until=key_until)
-
+    call = partial(tool, **arguments)
     try:
         if tool.kind == "local":
             await do_here(turn, state, action_id, partial(call, turn.connection))
+        elif tool.kind in ("keyed", "lookup"):
+            await do_outside(turn, state, action_id, tool, partial(call, key))
         else:
-            await do_outside(turn, state, sent, call)
+            await do_outside(turn, state, action_id, tool, call)
     except (DidNotHappen, Refused) as no:  # the model decides what to do next
         outcome = "refused" if isinstance(no, Refused) else "did_not_happen"
         await turn.save(state, ActionSettled(action_id=action_id, outcome=outcome, result=str(no)))
+    return None
+
+
+def happened(action_id: str, result: object) -> ActionSettled:
+    return ActionSettled(action_id=action_id, outcome="happened", result=str(result))
 
 
 async def do_here(
@@ -249,27 +266,36 @@ async def do_here(
     """
     async with turn.connection.transaction():
         await lock(turn.connection, turn.run_id, turn.ticket)
-        event = ActionSettled(action_id=action_id, outcome="happened", result=str(await call()))
+        event = happened(action_id, await call())
         number = await turn.append(state, event)
     turn.saved(turn.run_id, number, event)
 
 
 async def do_outside(
-    turn: Turn, state: RunState, sent: ActionSent, call: Callable[[], Awaitable[str]]
+    turn: Turn, state: RunState, action_id: str, tool: Tool, call: Callable[[], Awaitable[str]]
 ) -> None:
     """Writes it down first, so that a crash leaves a trace."""
+    sent = ActionSent(action_id=action_id)
+    again = state.action_status == "unsure"
+    now = await turn.clock.now()
+    latest = now + SEND_WITHIN
+    if tool.key_lifetime is not None:
+        # The service has known the key since the first try, so that's when its time began.
+        key_until = state.key_until if again else now + tool.key_lifetime
+        sent = ActionSent(action_id=action_id, key_until=key_until)
+    if tool.late_window is not None:
+        sent = ActionSent(action_id=action_id, certain_at=latest + tool.late_window)
     await turn.save(state, sent)
-    result = str(await call())
-    happened = ActionSettled(action_id=sent.action_id, outcome="happened", result=result)
-    await turn.save(state, happened)
 
-
-async def try_again(call: Callable[[], Awaitable[str]]) -> str:
-    """This try may know that it didn't happen, but it can't speak for the ones before."""
     try:
-        return await call()
+        if await turn.clock.now() > latest:  # maybe the computer was asleep
+            raise DidNotHappen("It wasn't sent, because the worker stood still for too long")
+        result = await call()
     except DidNotHappen as no:
-        raise StillUnsure(f"Only this try is certain that it didn't happen: {no}") from no
+        if again and tool.kind == "keyed":  # this try can't speak for the ones before
+            raise StillUnsure(f"Only this try is certain that it didn't happen: {no}") from no
+        raise
+    await turn.save(state, happened(action_id, result))
 
 
 def as_tool(model: ScriptedModel, events: Sequence[Event]) -> Tool:
@@ -279,4 +305,4 @@ def as_tool(model: ScriptedModel, events: Sequence[Event]) -> Tool:
         return (await model.ask(events)).model_dump_json()
 
     arguments = read_arguments(ask, "read")
-    return Tool(MODEL, "read", "", arguments, ask, lookup=None, key_lifetime=None)
+    return Tool(MODEL, "read", "", arguments, ask, None, None, None)
