@@ -6,10 +6,21 @@ import httpx
 import pytest
 from psycopg import AsyncConnection
 
+from examples.services.emails import Emails
+from examples.services.payments import Payments
 from examples.services.warehouse import Warehouse
 from examples.support import tools
-from examples.support.tools import add_note, call, find_parcel, look_up_order, ship_replacement
+from examples.support.tools import (
+    add_note,
+    call,
+    find_parcel,
+    look_up_order,
+    refund,
+    send_email,
+    ship_replacement,
+)
 from latch.core.actions import Found, NotFound, Refused, TryLater
+from latch.core.money import usd
 from tests.helpers import running
 
 
@@ -45,6 +56,25 @@ async def test_the_warehouse_finds_what_it_shipped(monkeypatch: pytest.MonkeyPat
         assert shipped == "Parcel p2: a new mug for order 1042"
         assert await find_parcel("k1", order=1042) == Found(shipped)  # as if it had replied
         assert await find_parcel("k2", order=1042) == NotFound()
+
+
+async def test_each_service_can_say_no(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Nobody can have anything for order 1044. That's clear, so no person has to look."""
+    with (
+        running(Payments(port=0)) as payments,
+        running(Warehouse(port=0)) as warehouse,
+        running(Emails(port=0)) as emails,
+    ):
+        clients = {"PAYMENTS": payments, "WAREHOUSE": warehouse, "EMAILS": emails}
+        for name, client in clients.items():
+            monkeypatch.setattr(tools, name, str(client.base_url).rstrip("/"))
+        with pytest.raises(Refused, match="sold out"):
+            await ship_replacement("k1", order=1044)
+        with pytest.raises(Refused, match="paid in cash"):
+            await refund("k2", order=1044, amount=usd("8"))
+        with pytest.raises(Refused, match="address"):
+            await send_email(order=1044, text="Hi")
+        assert [client.get("/").json() for client in clients.values()] == [[], [], []]
 
 
 class OneAnswer(BaseHTTPRequestHandler):

@@ -25,7 +25,7 @@ class Warehouse(Service):
         order, reference = body["order"], body["reference"]
         if order in SOLD_OUT:
             print(f"No:     the mug of order {order} is sold out", flush=True)
-            return 409, {"error": f"The mug of order {order} is sold out"}
+            return 422, {"error": f"The mug of order {order} is sold out"}
         parcel = {"id": f"p{len(self.record) + 1}", "order": order, "reference": reference}
         self.record.append(parcel)
         print(f"Parcel: a new mug for order {order}", flush=True)
