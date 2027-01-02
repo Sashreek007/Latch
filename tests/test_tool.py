@@ -8,6 +8,7 @@ from psycopg import AsyncConnection
 from pydantic import JsonValue
 
 from latch.core.actions import Found, NotFound
+from latch.core.events import Hold
 from latch.core.money import Money, usd
 from latch.tools.tool import Tool, WrongRequest, find, tool
 
@@ -216,6 +217,10 @@ async def give(order: int, amount: Money, tip: Money = ONE_DOLLAR) -> str:
     return ""
 
 
+async def give_one(order: int, amount: Money) -> str:
+    return ""
+
+
 def test_the_model_writes_dollars_and_the_tool_gets_money() -> None:
     assert give.check({"order": 1042, "amount": "220.00"}) == {
         "order": 1042,
@@ -223,6 +228,27 @@ def test_the_model_writes_dollars_and_the_tool_gets_money() -> None:
         "tip": 1_000_000,
     }
     assert give.check({"order": 1, "amount": "8", "tip": "0.50"})["tip"] == 500_000
+
+
+def test_a_tool_says_what_it_costs() -> None:
+    pays = tool(kind="blind", spends="tips")(give_one)
+    assert pays.cost(pays.check({"order": 1042, "amount": "8.50"})) == Hold(
+        budget="tips", amount=usd("8.50")
+    )
+    assert give.cost(give.check({"order": 1042, "amount": "8.50"})) is None
+
+
+def test_what_a_tool_costs_has_to_be_clear() -> None:
+    for function in (give.function, count_mugs.function):  # two amounts, and none
+        problem = f"{function.__name__} spends 'tips', so it needs one argument with Money"
+        with pytest.raises(ValueError, match=problem):
+            tool(kind="blind", spends="tips")(function)
+
+    async def note(connection: AsyncConnection, amount: Money) -> str:
+        return ""
+
+    with pytest.raises(ValueError, match="note is 'local', so it can't spend a budget"):
+        tool(kind="local", spends="tips")(note)
 
 
 @pytest.mark.parametrize(

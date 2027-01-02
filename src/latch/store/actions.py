@@ -18,10 +18,14 @@ from latch.core.events import (
     RunWaiting,
     TryFailed,
 )
+from latch.store import budgets
 
 
 async def update(connection: AsyncConnection, run_id: UUID, event: Event) -> None:
-    """Brings the event's action up to date. Has to be in the transaction that saves the event."""
+    """Brings the event's action and its money up to date.
+
+    Has to be in the transaction that saves the event. Raises NotEnough if there's no money left.
+    """
     match event:
         case ActionPlanned(action_id=action_id, tool=tool):
             await connection.execute(
@@ -29,8 +33,10 @@ async def update(connection: AsyncConnection, run_id: UUID, event: Event) -> Non
                 " VALUES (%s, %s, %s, 'planned')",
                 [run_id, action_id, tool],
             )
-        case ActionSent(action_id=action_id):
+        case ActionSent(action_id=action_id, hold=hold):
             await move(connection, run_id, action_id, "sent")
+            if hold is not None:
+                await budgets.hold(connection, run_id, action_id, hold.budget, hold.amount)
         case ActionSettled(action_id=action_id):
             await move(connection, run_id, action_id, "settled")
         case ActionUnsure(action_id=action_id):

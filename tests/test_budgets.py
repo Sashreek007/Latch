@@ -7,7 +7,7 @@ import pytest
 from psycopg import AsyncConnection
 from psycopg.errors import CheckViolation, ForeignKeyViolation, UniqueViolation
 
-from latch.core.events import ActionPlanned, RunStarted
+from latch.core.events import ActionPlanned, ActionSent, Event, Hold, RunStarted
 from latch.core.money import Money, usd
 from latch.store.budgets import NotEnough, hold
 from latch.store.runs import append, history, start
@@ -110,6 +110,11 @@ async def share(
     )
 
 
+async def states(database: AsyncConnection) -> list[str]:
+    cursor = await database.execute("SELECT status FROM actions ORDER BY action_id")
+    return [status for (status,) in await cursor.fetchall()]
+
+
 async def held(database: AsyncConnection) -> list[tuple[UUID | None, str, int]]:
     """How much is set aside in each budget."""
     cursor = await database.execute("SELECT run_id, name, held FROM budgets ORDER BY id")
@@ -151,6 +156,40 @@ async def test_every_cent_can_be_used_but_no_more(database: AsyncConnection) -> 
 
     cursor = await database.execute("SELECT try, amount, status FROM holds ORDER BY try")
     assert await cursor.fetchall() == [(1, usd("19.99"), "held"), (2, usd("0.01"), "held")]
+
+
+async def test_money_is_held_together_with_sending_or_not_at_all(
+    database: AsyncConnection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run_id = await planned_run(database, refunds="20")
+    cents = [
+        ActionSent(action_id="a1", hold=Hold(budget="refunds", amount=Money(n))) for n in (7, 9)
+    ]
+
+    def crash(event: Event) -> str:
+        raise RuntimeError
+
+    with monkeypatch.context() as now, pytest.raises(RuntimeError):
+        now.setattr("latch.store.runs.to_json", crash)  # the event is saved after the money
+        await append(database, run_id, 0, cents[0], "ready")
+    assert await held(database) == [(run_id, "refunds", 0)]
+    assert await states(database) == ["planned"]
+
+    await append(database, run_id, 0, cents[1], "ready")
+    assert await held(database) == [(run_id, "refunds", 9)]
+    assert await states(database) == ["sent"]
+    assert (await history(database, run_id))[-1] == cents[1]
+
+
+async def test_without_the_money_nothing_is_sent(database: AsyncConnection) -> None:
+    run_id = await planned_run(database, refunds="20")
+    before = await history(database, run_id)
+    for budget, problem in (("refunds", NotEnough), ("model", LookupError)):
+        sent = ActionSent(action_id="a1", hold=Hold(budget=budget, amount=usd("20.01")))
+        with pytest.raises(problem):
+            await append(database, run_id, 0, sent, "ready")
+        assert await states(database) == ["planned"]
+        assert await history(database, run_id) == before
 
 
 async def test_takes_the_money_from_the_right_budget(database: AsyncConnection) -> None:

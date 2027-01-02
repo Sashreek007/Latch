@@ -33,10 +33,10 @@ async def start(connection: AsyncConnection, started: RunStarted, now: datetime)
 async def append(
     connection: AsyncConnection, run_id: UUID, ticket: int, event: Event, status: Status
 ) -> int:
-    """Saves the event, its action and the run's new status, all or nothing.
+    """Saves the event, its action, its money and the run's new status, all or nothing.
 
-    Returns the event's number. Raises LostLease if another worker has the run, and WrongMove if
-    the action can't go there from where it is.
+    Returns the event's number. Raises LostLease if another worker has the run, WrongMove if the
+    action can't go there from where it is, and NotEnough if there's no money left for it.
     """
     async with connection.transaction():
         # Anyone else who wants a number for this run waits here until we're done.

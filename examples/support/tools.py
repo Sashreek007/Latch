@@ -52,7 +52,7 @@ async def add_note(connection: AsyncConnection, order: int, text: str) -> str:
 
 
 # The service remembers keys for 24 hours. An hour less, so that no try arrives too late.
-@tool(kind="keyed", key_lifetime=timedelta(hours=23))
+@tool(kind="keyed", key_lifetime=timedelta(hours=23), spends="refunds")
 async def refund(key: str, order: int, amount: Money) -> str:
     """Give a customer their money back."""
     asked = {"order": order, "amount": in_dollars(amount)}

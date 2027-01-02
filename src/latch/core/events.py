@@ -54,6 +54,13 @@ class ActionPlanned(BaseModel, frozen=True, extra="forbid", allow_inf_nan=False)
     arguments: Arguments
 
 
+class Hold(BaseModel, frozen=True, extra="forbid"):
+    """Money that's set aside, so that nobody else can spend it."""
+
+    budget: str
+    amount: Money
+
+
 class ActionSent(BaseModel, frozen=True, extra="forbid"):
     """The action is about to be sent. From now on it may have happened, even after a crash."""
 
@@ -61,6 +68,7 @@ class ActionSent(BaseModel, frozen=True, extra="forbid"):
     action_id: str
     key_until: datetime | None = None  # the service may have forgotten the key after this
     certain_at: datetime | None = None  # it can't arrive any more after this
+    hold: Hold | None = None
 
 
 class ActionSettled(BaseModel, frozen=True, extra="forbid"):

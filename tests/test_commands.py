@@ -18,6 +18,7 @@ from latch.core.events import (
     ActionSent,
     ActionUnsure,
     Event,
+    Hold,
     RunFinished,
     RunStarted,
     RunStopped,
@@ -82,6 +83,19 @@ async def test_a_new_run_gets_the_budgets_of_its_agent(
     [started] = await history(database, UUID(with_one))
     assert started == RunStarted(agent="refunds", task=TASK, budgets={"refunds": usd("300")})
     assert await history(database, UUID(without)) == [RunStarted(agent="support", task=TASK)]
+
+
+async def test_show_says_how_much_is_held(database: AsyncConnection) -> None:
+    now = await PostgresClock(database).now()
+    started = RunStarted(agent="support", task=TASK, budgets={"refunds": usd("300")})
+    run_id = await start(database, started, now)
+    planned = ActionPlanned(action_id="a1", tool="refund", arguments={"amount": "8.5"})
+    sent = ActionSent(action_id="a1", hold=Hold(budget="refunds", amount=usd("8.5")))
+    for event in (planned, sent):
+        await append(database, run_id, 0, event, "ready")
+
+    shown = await asyncio.to_thread(latch, "show", str(run_id))
+    assert shown.output.splitlines()[-1] == "  3  action_sent     holds $8.50 of refunds"
 
 
 def test_runs_lists_every_run() -> None:

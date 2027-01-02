@@ -20,11 +20,12 @@ from latch.core.events import (
     ActionSettled,
     ActionUnsure,
     Event,
+    Hold,
     RunFinished,
     RunStarted,
     RunWaiting,
 )
-from latch.core.money import Money
+from latch.core.money import Money, usd
 from latch.core.person import go_on
 from latch.core.steps import MODEL, Answer, UseTool
 from latch.models.scripted import ScriptedModel
@@ -32,10 +33,15 @@ from latch.store.runs import append, decide, history, start
 from latch.worker.loop import Agent
 from tests.helpers import NOON, PretendClock, after, another, running, work_for
 
-STARTED = RunStarted(agent="refunds", task="My mug arrived broken")
+STARTED = RunStarted(agent="refunds", task="My mug arrived broken", budgets={"refunds": usd("300")})
 REFUND = UseTool(tool="refund", arguments={"order": 1042, "amount": "8.00"})
 ANSWER = Answer(text="You get your $8 back.")
-SENT = ActionSent(action_id="a2", key_until=NOON + timedelta(hours=23))  # also the second time
+SENT = ActionSent(
+    action_id="a2",
+    key_until=NOON + timedelta(hours=23),
+    hold=Hold(budget="refunds", amount=usd("8")),
+)
+AGAIN = SENT.model_copy(update={"hold": None})  # the same time, and the money is already held
 BEFORE: list[Event] = [
     STARTED,
     ActionPlanned(action_id="a1", tool=MODEL, arguments={}),
@@ -92,7 +98,7 @@ async def test_a_lost_reply_is_only_one_refund(
     runs = [await history(database, run_id) for run_id in run_ids]
     lost, fine = sorted(runs, key=len, reverse=True)
     timeout = unsure("ReadTimeout('')")
-    assert lost == [*BEFORE, timeout, SENT, settled("Refund r1: $8.00 for order 1042"), *AFTER]
+    assert lost == [*BEFORE, timeout, AGAIN, settled("Refund r1: $8.00 for order 1042"), *AFTER]
     assert fine == [*BEFORE, settled("Refund r2: $8.00 for order 1042"), *AFTER]
     assert payments.get("/").json() == [  # one for each run, because the keys are different
         {"id": "r1", "order": 1042, "amount": "8.00"},
@@ -117,7 +123,7 @@ async def test_a_crash_is_only_one_refund(
 
     lost = unsure("It was sent, but no result was saved")
     assert await history(database, run_id) == [
-        *BEFORE, lost, SENT, settled("Refund r1: $8.00 for order 1042"), *AFTER
+        *BEFORE, lost, AGAIN, settled("Refund r1: $8.00 for order 1042"), *AFTER
     ]  # fmt: skip
     assert len(payments.get("/").json()) == 1
 
@@ -152,7 +158,7 @@ async def test_a_later_try_cant_speak_for_the_first(database: AsyncConnection) -
         return answer
 
     agent = replace(new_agent(each_time_different), model=ScriptedModel([REFUND, REFUND, ANSWER]))
-    sent = SENT.model_copy(update={"action_id": "a4"})
+    sent, again = (event.model_copy(update={"action_id": "a4"}) for event in (SENT, AGAIN))
     await work_for(300, database, PretendClock(), agent)
 
     events = await history(database, run_id)
@@ -160,12 +166,12 @@ async def test_a_later_try_cant_speak_for_the_first(database: AsyncConnection) -
     assert events[11:17] == [
         sent,
         ActionUnsure(action_id="a4", reason="TimeoutError()"),
-        sent,
+        again,
         ActionUnsure(
             action_id="a4",
             reason='StillUnsure("Only this try is certain that it didn\'t happen: No line")',
         ),
-        sent,
+        again,
         ActionSettled(action_id="a4", outcome="happened", result="Refunded"),
     ]
 
@@ -183,7 +189,7 @@ async def test_the_service_may_refuse_a_later_try(
     assert events[5:9] == [
         SENT,
         unsure("ReadTimeout('')"),
-        SENT,
+        AGAIN,
         settled("Order 1044 was paid in cash", "refused"),  # the same key, so the same answer
     ]
     assert payments.get("/").json() == []
@@ -220,7 +226,7 @@ async def test_an_old_key_is_never_sent_again(database: AsyncConnection, crash: 
     clock = PretendClock(after(hours - 1))
     await work_for(1, database, clock, new_agent(counts))
     assert used == [f"{in_time}-a2"]
-    assert (await history(database, in_time))[7:9] == [SENT, settled("Refunded")]
+    assert (await history(database, in_time))[7:9] == [AGAIN, settled("Refunded")]
 
     await work_for(60, database, clock, new_agent(counts))
     assert used == [f"{in_time}-a2"]
@@ -268,5 +274,6 @@ async def test_five_more_tries_still_have_the_same_key(
     assert keys == [f"{run_id}-a2"] * 10
     events = await history(database, run_id)
     assert events[-1] == AFTER[-1]
-    assert events.count(SENT) == 10  # the key's time still begins with the first try
+    # The key's time still begins with the first try, and that one held the money for all of them.
+    assert (events.count(SENT), events.count(AGAIN)) == (1, 9)
     assert len(payments.get("/").json()) == 1

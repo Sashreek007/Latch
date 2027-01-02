@@ -2,7 +2,7 @@
 
 import inspect
 import json
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import timedelta
 from typing import Annotated, Any, get_args
@@ -11,7 +11,7 @@ from psycopg import AsyncConnection
 from pydantic import AfterValidator, BaseModel, ValidationError, create_model
 
 from latch.core.actions import Found, NotFound
-from latch.core.events import Arguments
+from latch.core.events import Arguments, Hold
 from latch.core.money import Money, usd
 from latch.core.settle import Kind
 from latch.core.steps import MODEL
@@ -40,9 +40,11 @@ class Tool:
     description: str  # the model reads this to choose a tool
     arguments: type[BaseModel]  # one field for each argument that the model chooses
     function: Callable[..., Awaitable[str]]
-    key_lifetime: timedelta | None
-    lookup: Lookup | None
-    late_window: timedelta | None
+    key_lifetime: timedelta | None = None
+    lookup: Lookup | None = None
+    late_window: timedelta | None = None
+    spends: str | None = None  # the name of a budget
+    amount: str | None = None  # the argument that says how much
 
     def __call__(self, *args: Any, **kwargs: Any) -> Awaitable[str]:
         """Makes `refund(1042)` work, as if it was still a function."""
@@ -62,6 +64,12 @@ class Tool:
             ]
             raise WrongRequest(f"Wrong arguments for {self.name}. {'; '.join(problems)}") from error
 
+    def cost(self, arguments: Mapping[str, Any]) -> Hold | None:
+        """The money that the tool gives away if it's used with these arguments."""
+        if self.spends is None or self.amount is None:
+            return None
+        return Hold(budget=self.spends, amount=arguments[self.amount])
+
 
 def find(tools: Sequence[Tool], name: str) -> Tool:
     for tool in tools:
@@ -77,6 +85,7 @@ def tool(
     key_lifetime: timedelta | None = None,
     lookup: Lookup | None = None,
     late_window: timedelta | None = None,
+    spends: str | None = None,
 ) -> Callable[[Callable[..., Awaitable[str]]], Tool]:
     """Write `@tool(kind="read")` above a function to turn it into a tool.
 
@@ -90,6 +99,8 @@ def tool(
     A "lookup" tool gets a key too. Its service doesn't recognize a repeat, but it can be asked for
     the key. That's what the lookup function does. It gets the same arguments as the tool. And the
     late window says how long a request can be on its way, before "not found" can be believed.
+
+    A tool that gives money away says which budget it spends. One of its arguments is the Money.
     """
 
     def label(function: Callable[..., Awaitable[str]]) -> Tool:
@@ -111,7 +122,26 @@ def tool(
         arguments = read_arguments(function, kind)
         if lookup is not None and types(lookup) != types(function):
             raise ValueError(f"{lookup.__name__} needs the same arguments as {name}")
-        return Tool(name, kind, description, arguments, function, key_lifetime, lookup, late_window)
+        amount = None
+        if spends is not None:
+            if kind == "local":
+                raise ValueError(f"{name} is 'local', so it can't spend a budget")
+            amounts = [each for each, annotation in types(function).items() if annotation is Money]
+            if len(amounts) != 1:
+                raise ValueError(f"{name} spends {spends!r}, so it needs one argument with Money")
+            amount = amounts[0]
+        return Tool(
+            name,
+            kind,
+            description,
+            arguments,
+            function,
+            key_lifetime,
+            lookup,
+            late_window,
+            spends,
+            amount,
+        )
 
     return label
 

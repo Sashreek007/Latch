@@ -21,6 +21,7 @@ from latch.core.events import (
     ActionSettled,
     ActionUnsure,
     Event,
+    Hold,
     PersonDecided,
     RunFinished,
     RunStarted,
@@ -28,6 +29,7 @@ from latch.core.events import (
     RunWaiting,
     TryFailed,
 )
+from latch.core.money import in_dollars
 from latch.core.person import NoQuestion, answer, can_answer, can_go_on, go_on
 from latch.core.state import RunState, fold
 from latch.store.clock import PostgresClock
@@ -279,6 +281,8 @@ def describe(number: int, event: Event) -> str:
             text = f"{task!r}"
         case ActionPlanned(tool=tool, arguments=arguments):
             text = f"{tool} {arguments}"
+        case ActionSent(hold=Hold(budget=budget, amount=amount)):
+            text = f"holds ${in_dollars(amount)} of {budget}"
         case ActionSent():
             text = ""
         case ActionSettled(outcome=outcome, result=result):
