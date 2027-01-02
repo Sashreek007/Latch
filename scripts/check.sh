@@ -12,7 +12,7 @@ uv run ruff check
 uv run ruff format --check
 
 echo "2. Types"
-uv run pyright
+uv run --group compare pyright   # with LangGraph and DBOS, because the comparison uses them
 
 echo "3. Folder rules"
 uv run lint-imports

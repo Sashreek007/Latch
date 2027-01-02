@@ -1,9 +1,11 @@
 """The comparison's own parts. The whole thing runs on each push, in a job of its own."""
 
+import os
 import signal
 import sys
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 from typing import get_args
 
 import httpx
@@ -12,9 +14,10 @@ from typer import Typer
 from typer.testing import CliRunner
 
 from compare import crash, plain_loop, shop
-from compare.crash import ENGINES, TROUBLE, Moment, Result, Scene, in_words, main, table
+from compare.crash import ENGINES, TROUBLE, Moment, Result, Scene, in_words, main, save, table
 from compare.lane import Lane, open_lane, wait_until
 from compare.shop import Task
+from crashlab.machine import machine
 from examples.services.emails import Emails
 from tests.helpers import running
 
@@ -43,10 +46,10 @@ def test_each_result_is_in_its_own_box() -> None:
         for task in get_args(Task)
         for engine in ENGINES
     ]
-    rows = [line.strip("| ").split(" | ") for line in table(results, runs=1).splitlines()]
+    rows = [line.strip("| ").split(" | ") for line in table(results).splitlines()]
     assert rows[0] == ["The worker dies, and", "Action", *ENGINES]
-    assert len(rows[2:11]) == 9
-    for moment, task, *boxes in rows[2:11]:
+    assert len(rows[2:]) == 9
+    for moment, task, *boxes in rows[2:]:
         assert boxes == [f"{len(moment + task + engine)} times" for engine in ENGINES]
 
 
@@ -61,9 +64,29 @@ def test_only_a_mistake_of_latch_is_a_failure(
         return results
 
     monkeypatch.setattr(crash, "crash_all", crash_all)
+    monkeypatch.setattr(crash, "LIBRARIES", ("latch",))  # the others may not be installed
     app = Typer()
     app.command()(main)
     assert CliRunner().invoke(app, ["--runs", "1"]).exit_code == exit_code
+
+
+def test_the_results_are_saved_for_everyone(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setattr(crash, "FOLDER", tmp_path)
+    save([result("DBOS", times=2), result(asked=True)], "The table")
+    assert (tmp_path / "results.md").read_text() == "The table"
+    assert (tmp_path / "results.csv").read_text().splitlines() == [
+        "engine,moment,task,order,times,asked",
+        "DBOS,the reply got lost,email,2000,2,False",
+        "Latch,the reply got lost,email,2000,1,True",
+    ]
+
+
+def test_it_says_on_which_computer() -> None:
+    name, processors, *_ = machine().split(", ")
+    assert len(name) > 2
+    assert processors == f"{os.cpu_count()} processors"
 
 
 def test_a_lost_request_never_arrives() -> None:
@@ -137,6 +160,20 @@ def test_latch_sends_one_email_whatever_happened(lane: Lane, moment: Moment, ask
         assert scene.times() == 1
     killed = [p for p in lane.running if p.returncode == -signal.SIGKILL]
     assert len(killed) >= 2  # really with `kill -9`, so that no clean-up code runs
+
+
+@pytest.mark.parametrize(("engine", "library"), [("LangGraph", "langgraph"), ("DBOS", "dbos")])
+def test_the_others_are_built_well(lane: Lane, engine: str, library: str) -> None:
+    """Otherwise the table would blame them for our mistake.
+
+    With a key, or if the service is asked first, they don't do anything twice either.
+    """
+    pytest.importorskip(library)
+    tasks: list[Task] = ["refund", "parcel", "refund"]
+    for order, task in enumerate(tasks, start=2000):
+        scene = Scene(lane, "the reply got lost", task, order)
+        ENGINES[engine](scene)
+        assert scene.times() == 1, task
 
 
 def test_an_agent_that_stops_too_early_is_an_error(lane: Lane) -> None:

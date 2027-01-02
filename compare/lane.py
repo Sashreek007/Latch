@@ -10,11 +10,11 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any
+from urllib.parse import urlsplit
 from uuid import uuid4
 
 import httpx
 from psycopg import Connection
-from psycopg.conninfo import make_conninfo
 from psycopg.sql import SQL, Identifier
 
 from compare.shop import Task
@@ -85,13 +85,13 @@ def wait_until[T](look: Callable[[], T]) -> T:
 
 @contextmanager
 def own_database() -> Generator[str]:
-    """A new, empty database. It's gone afterwards."""
+    """A new, empty database, and its address as a URL. It's gone afterwards."""
     server = os.environ.get("LATCH_DATABASE_URL") or LOCAL
     name = f"compare_{uuid4().hex}"
     with Connection[Any].connect(server, autocommit=True) as outside:
         outside.execute(SQL("CREATE DATABASE {}").format(Identifier(name)))
         try:
-            yield make_conninfo(server, dbname=name)
+            yield urlsplit(server)._replace(path=f"/{name}").geturl()
         finally:
             outside.execute(SQL("DROP DATABASE {} WITH (FORCE)").format(Identifier(name)))
 

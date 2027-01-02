@@ -25,6 +25,11 @@ build-backend = "uv_build"
 module-name = ["latch", "crashlab"]
 
 [dependency-groups]
+compare = [ # only for the comparison with other engines. Latch doesn't need them.
+    "dbos>=3.9.0",
+    "langgraph>=1.3.6",
+    "langgraph-checkpoint-postgres>=3.3.1",
+]
 dev = [
     "httpx>=0.29.0",
     "httpx2>=2.18.4",
@@ -81,10 +86,10 @@ source_modules = ["latch.core"]
 forbidden_modules = ["psycopg", "asyncio", "socket", "time", "anthropic"]
 
 [[tool.importlinter.contracts]]
-name = "Latch doesn't know that there's a lab"
+name = "Latch doesn't know that there's a lab, or other engines"
 type = "forbidden"
 source_modules = ["latch"]
-forbidden_modules = ["crashlab"]
+forbidden_modules = ["crashlab", "langgraph", "dbos"]
 
 [[tool.importlinter.contracts]]
 name = "Only models/claude.py knows Claude's library"
