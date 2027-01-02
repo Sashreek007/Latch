@@ -83,6 +83,13 @@ class Problem(BaseModel):
     detail: str
 
 
+class Me(BaseModel):
+    """Who is signed in."""
+
+    name: str
+    until: datetime
+
+
 class Question(BaseModel):
     """What a run is waiting for."""
 

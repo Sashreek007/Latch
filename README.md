@@ -113,6 +113,24 @@ scripts/demo.sh
 
 It takes about ten seconds, after everything is downloaded. Then there's [a tour of the examples](examples/README.md): all five kinds of tools, budgets, approvals, and the same agent with Claude.
 
+## In a browser
+
+`uv run latch web` prints a link that signs you in, and nobody else can reach it. Until the page itself is there, it only answers programs like `curl`, under `/api`.
+
+If others should reach it too, they can sign in with GitHub. Only one account gets in, because whoever can say yes can spend money:
+
+1. On GitHub, go to Settings, Developer settings, OAuth apps, and create one. Its callback URL is the address of your page with `/api/login/github/back` at the end. On your own computer, that's `http://127.0.0.1:8400/api/login/github/back`.
+2. Put these into a file called `.env`. Git ignores it.
+
+```bash
+LATCH_GITHUB_ID=...          # from the app's page
+LATCH_GITHUB_SECRET=...      # the same
+LATCH_GITHUB_USER=...        # your account's number: gh api user --jq .id
+LATCH_ADDRESS=https://...    # where people open it. Leave it out on your own computer
+```
+
+3. Start it with `uv run --env-file .env latch web`. With `--host 0.0.0.0`, others can reach it. Latch doesn't do HTTPS itself, so it needs a program in front of it that does, like Caddy.
+
 ## What it can't do
 
 - **Stop a request that's already leaving.** If a worker freezes in the last instant before it sends, and wakes up after another one has taken over, its request still goes out. With a key that's harmless. Without one, it can happen twice.
