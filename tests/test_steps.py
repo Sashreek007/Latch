@@ -12,9 +12,22 @@ from latch.core.events import (
     RunFinished,
     RunStarted,
     RunStopped,
+    RunWaiting,
+    TryFailed,
 )
 from latch.core.state import RunState, fold
-from latch.core.steps import MODEL, Answer, Do, Doubt, Finish, Plan, Stop, UseTool, next_step
+from latch.core.steps import (
+    MODEL,
+    Answer,
+    Do,
+    Doubt,
+    Finish,
+    Plan,
+    Stop,
+    UseTool,
+    Wait,
+    next_step,
+)
 
 STARTED = RunStarted(agent="support", task="My mug arrived broken")
 ASK = ActionPlanned(action_id="a1", tool=MODEL, arguments={})
@@ -106,6 +119,36 @@ def test_the_last_step_still_counts() -> None:
     # It's already planned, so we first have to know how it ends.
     planned = replace(AFTER_THE_MODEL, steps=50, open_action=LOOK_UP, action_status="planned")
     assert next_step(planned) == Do(LOOK_UP, unsure=False)
+
+
+def test_a_person_has_to_help_after_five_tries() -> None:
+    failed = TryFailed(reason="No table")
+    lost = ActionUnsure(action_id="a1", reason="TimeoutError()")
+    sent = ActionSent(action_id="a1")
+
+    assert next_step(fold([STARTED, ASK, *[failed] * 4])) == Do(ASK, unsure=False)
+    wait = Wait("It failed 5 times. The last time: No table")
+    assert next_step(fold([STARTED, ASK, *[failed] * 5])) == wait
+    assert next_step(fold([STARTED, ASK, *[failed] * 6])) == wait
+    both = [STARTED, ASK, *[sent, lost] * 3, failed]
+    assert next_step(fold(both)) == Do(ASK, unsure=True)
+    assert next_step(fold([*both, failed])) == wait
+    assert next_step(fold([STARTED, ASK, *[sent, lost] * 5])) == Wait(
+        "It failed 5 times. The last time: TimeoutError()"
+    )
+
+
+def test_every_success_gives_five_new_tries() -> None:
+    four = [TryFailed(reason="No table")] * 4
+    planned: list[Event] = [STARTED, *four, ASK, *four]
+    assert next_step(fold(planned)) == Do(ASK, unsure=False)
+
+    answered = [*planned, *ended(ASK, WANTS_LOOK_UP)[1:], *four]
+    assert next_step(fold(answered)) == Plan("look_up_order", {"order": 1042})
+
+
+def test_a_waiting_run_has_nothing_left_to_do() -> None:
+    assert next_step(fold([STARTED, ASK, RunWaiting(reason="Nobody knows")])) is None
 
 
 def test_a_stopped_run_has_nothing_left_to_do() -> None:

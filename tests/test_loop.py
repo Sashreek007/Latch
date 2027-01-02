@@ -1,7 +1,9 @@
 import asyncio
 from collections.abc import Awaitable, Callable, Sequence
+from contextlib import suppress
 from dataclasses import replace
 from datetime import date, datetime, timedelta
+from itertools import pairwise
 from uuid import UUID
 
 import pytest
@@ -20,6 +22,8 @@ from latch.core.events import (
     RunFinished,
     RunStarted,
     RunStopped,
+    RunWaiting,
+    TryFailed,
 )
 from latch.core.state import Status
 from latch.core.steps import MODEL, Answer, UseTool
@@ -177,21 +181,18 @@ async def test_a_sent_action_is_never_called_refused(database: AsyncConnection) 
     no_reply = ActionUnsure(action_id="a2", reason="TimeoutError()")
     await runs.append(database, unsure, 0, no_reply, "ready")
     renamed = replace(new_agent(), tools=[replace(look_up_order, name="find_order")])
-    failures: list[tuple[UUID, str]] = []
 
-    def failed(run_id: UUID, error: Exception) -> None:
-        failures.append((run_id, type(error).__name__))
-
-    while await take_a_turn(database, PretendClock(), LEASE, lambda name: renamed, ignore, failed):
-        pass
+    await finish(database, PretendClock(), renamed)
 
     refused = (await history(database, only_planned))[5]
     assert isinstance(refused, ActionSettled)
     assert refused.outcome == "refused"
     # "Refused" would mean that nothing happened, and that isn't certain any more.
-    assert await history(database, sent) == crashed_after(6)[:7]
-    assert await history(database, unsure) == [*WHOLE_RUN[:6], no_reply]
-    assert sorted(failures) == sorted([(sent, "WrongRequest"), (unsure, "WrongRequest")])
+    for run_id, before in ((sent, crashed_after(6)[:7]), (unsure, [*WHOLE_RUN[:6], no_reply])):
+        *events, problem = await history(database, run_id)
+        assert events == before
+        assert isinstance(problem, TryFailed)
+        assert "no tool 'look_up_order'" in problem.reason
 
 
 @pytest.mark.parametrize(
@@ -266,7 +267,6 @@ async def test_any_other_error_makes_it_unsure(
     database: AsyncConnection, error: Exception, breaks: str
 ) -> None:
     calls: list[str] = []
-    failures: list[Exception] = []
 
     def call(what: str) -> None:
         calls.append(what)
@@ -285,13 +285,6 @@ async def test_any_other_error_makes_it_unsure(
     clock = PretendClock()
     agent = replace(agent_with(breaks_twice), model=Model([LOOK_UP, ANSWER]))
     run_id = await start(database, STARTED, NOON)
-
-    async def work_until_it_sleeps() -> None:
-        while await take_a_turn(
-            database, clock, LEASE, lambda name: agent, ignore, lambda _, e: failures.append(e)
-        ):
-            pass
-
     planned = 2 if breaks == "model" else 5
     action_id = "a1" if breaks == "model" else "a2"
     sent, unsure = (
@@ -299,16 +292,14 @@ async def test_any_other_error_makes_it_unsure(
         ActionUnsure(action_id=action_id, reason=repr(error)),
     )
 
-    await work_until_it_sleeps()
-    assert failures == [error]
+    await finish(database, clock, agent)
     assert await history(database, run_id) == [*WHOLE_RUN[:planned], sent, unsure]
     cursor = await database.execute("SELECT status FROM actions WHERE action_id = %s", [action_id])
     assert await cursor.fetchall() == [("unsure",)]
 
-    for _ in range(2):  # it's tried again each minute, and each try is saved
+    for _ in range(2):  # it's tried again later, and each try is saved
         clock.advance(60)
-        await work_until_it_sleeps()
-    assert failures == [error] * 2
+        await finish(database, clock, agent)
     tries = [sent, unsure, sent, unsure]
     assert await history(database, run_id) == [*WHOLE_RUN[:planned], *tries, *WHOLE_RUN[planned:]]
 
@@ -319,20 +310,15 @@ async def test_only_a_read_tool_is_used_again(database: AsyncConnection, kind: K
     no_reply = ActionUnsure(action_id="a2", reason="TimeoutError()")
     await runs.append(database, timed_out, 0, no_reply, "ready")
     used: list[int] = []
-    failures: list[tuple[UUID, str]] = []
 
     async def counts(order: int) -> str:
         used.append(order)
         return await look_up_order(order)
 
-    def failed(run_id: UUID, error: Exception) -> None:
-        failures.append((run_id, f"{type(error).__name__}: {error}"))
-
     clock = PretendClock()
     agent = replace(new_agent(), tools=[replace(look_up_order, function=counts, kind=kind)])
     for _ in range(3):
-        while await take_a_turn(database, clock, LEASE, lambda name: agent, ignore, failed):
-            pass
+        await finish(database, clock, agent)
         clock.advance(60)
 
     assert await history(database, new) == WHOLE_RUN  # the first time, every kind is used
@@ -340,15 +326,13 @@ async def test_only_a_read_tool_is_used_again(database: AsyncConnection, kind: K
     after_crash = await history(database, crashed)
     if kind == "read":
         assert used == [1042] * 3  # once for each run
-        assert failures == []
         assert after_timeout == [*WHOLE_RUN[:6], no_reply, *WHOLE_RUN[5:]]
         assert after_crash == crashed_after(6)
     else:
         assert used == [1042]  # only for the new run
-        stuck = "StillUnsure: Nobody knows if look_up_order happened, so it isn't sent again"
-        assert sorted(failures) == sorted([(timed_out, stuck), (crashed, stuck)] * 3)
-        assert after_timeout == [*WHOLE_RUN[:6], no_reply]
-        assert after_crash == crashed_after(6)[:7]
+        waiting = RunWaiting(reason="Nobody knows if look_up_order happened")
+        assert after_timeout == [*WHOLE_RUN[:6], no_reply, waiting]
+        assert after_crash == [*crashed_after(6)[:7], waiting]
 
 
 async def test_a_tool_that_returns_nothing_still_happened(database: AsyncConnection) -> None:
@@ -560,53 +544,154 @@ async def test_a_worker_that_wakes_up_too_late_saves_nothing(
     assert await history(database, run_id) == whole_run
 
 
-@pytest.mark.parametrize("problem", [LookupError, IndexError, ValueError])
-async def test_a_run_with_an_error_sleeps_for_a_minute(
-    database: AsyncConnection, problem: type[Exception]
+@pytest.mark.parametrize("problem", ["no agent", "no answer", "broken tool", "broken local tool"])
+async def test_after_five_tries_a_person_has_to_look(
+    database: AsyncConnection, problem: str
 ) -> None:
-    async def broken_tool(order: int) -> str:
-        raise ValueError
+    async def breaks(order: int) -> str:
+        raise ValueError("Bad day")
 
-    agents = {"support": new_agent()}
-    if problem is IndexError:
-        agents["bad"] = replace(new_agent(), model=ScriptedModel([]))  # it has no answer
-    if problem is ValueError:
-        agents["bad"] = agent_with(broken_tool)
+    async def breaks_here(connection: AsyncConnection, order: int) -> str:
+        raise ValueError("Bad day")
 
+    broken_local_tool = replace(look_up_order, kind="local", function=breaks_here)
+    agents = {
+        "no agent": {},
+        "no answer": {"bad": replace(new_agent(), model=ScriptedModel([]))},
+        "broken tool": {"bad": agent_with(breaks)},
+        "broken local tool": {"bad": replace(new_agent(), tools=[broken_local_tool])},
+    }[problem]
     clock = PretendClock()
     bad = await start(database, RunStarted(agent="bad", task="Where is order 1042?"), NOON)
     good = await start(database, STARTED, after(1))
-    failures: list[tuple[UUID, type[Exception]]] = []
+    find_agent = {**agents, "support": new_agent()}.__getitem__  # a KeyError if there's none
+    failed_at: list[datetime] = []
+
+    def saved(run_id: UUID, number: int, event: Event) -> None:
+        if isinstance(event, ActionUnsure | TryFailed):
+            assert run_id == bad
+            failed_at.append(clock.time)
+
+    for _ in range(400):
+        while await take_a_turn(database, clock, LEASE, find_agent, saved, stop):
+            pass
+        clock.advance(0.1)
+
+    assert await history(database, good) == WHOLE_RUN  # the other run didn't have to wait
+    *events, last = await history(database, bad)
+    reasons = [event.reason for event in events if isinstance(event, ActionUnsure | TryFailed)]
+    expected = {"no agent": "KeyError('bad')", "no answer": "IndexError('list index out of range')"}
+    assert reasons == [expected.get(problem, "ValueError('Bad day')")] * 5
+    assert last == RunWaiting(reason=f"It failed 5 times. The last time: {reasons[0]}")
+    assert await overview(database, clock.time) == [
+        (bad, "bad", len(events) + 1, "waiting"),
+        (good, "support", 11, "done"),
+    ]
+
+    pauses = [(b - a).total_seconds() for a, b in pairwise(failed_at)]
+    for seconds, expected_pause in zip(pauses, (1, 2, 4, 8), strict=True):
+        assert expected_pause <= seconds <= expected_pause * 1.5 + 0.2
+
+
+async def test_only_tries_in_a_row_count(database: AsyncConnection) -> None:
+    run_id = await start(database, STARTED, NOON)
+    calls = {"model": 0, "tool": 0}
+
+    def call(what: str) -> None:
+        calls[what] += 1
+        if calls[what] % 5:  # four times it fails, and then it works
+            raise TimeoutError
+
+    async def breaks_often(order: int) -> str:
+        call("tool")
+        return await look_up_order(order)
+
+    class Model(ScriptedModel):
+        async def ask(self, events: Sequence[Event]) -> UseTool | Answer:
+            call("model")
+            return await super().ask(events)
+
+    clock = PretendClock()
+    agent = replace(agent_with(breaks_often), model=Model([LOOK_UP, ANSWER]))
+    for _ in range(20):
+        await finish(database, clock, agent)
+        clock.advance(60)
+
+    assert calls == {"model": 10, "tool": 5}
+    assert (await history(database, run_id))[-1] == WHOLE_RUN[-1]
+
+
+async def test_a_tool_that_kills_its_worker_is_used_five_times(database: AsyncConnection) -> None:
+    run_id = await start(database, STARTED, NOON)
+    clock = PretendClock()
+    used: list[int] = []
+
+    async def crashes(order: int) -> str:
+        used.append(order)
+        raise SystemExit
+
+    for _ in range(8):
+        with suppress(SystemExit):
+            await finish(database, clock, agent_with(crashes))
+        clock.advance(60)
+
+    assert used == [1042] * 5
+    lost = "It was sent, but no result was saved"
+    last = (await history(database, run_id))[-1]
+    assert last == RunWaiting(reason=f"It failed 5 times. The last time: {lost}")
+
+
+async def test_two_runs_dont_come_back_at_the_same_moment(database: AsyncConnection) -> None:
+    for _ in range(5):
+        await start(database, RunStarted(agent="gone", task="Anything"), NOON)
+    agents: dict[str, Agent] = {}
+    while await take_a_turn(database, PretendClock(), LEASE, agents.__getitem__, ignore, stop):
+        pass
+
+    cursor = await database.execute("SELECT wake_at FROM runs")
+    wakes = {wake_at for (wake_at,) in await cursor.fetchall()}
+    assert len(wakes) == 5
+    assert after(1) <= min(wakes) and max(wakes) <= after(1.5)
+
+
+async def test_a_run_from_a_newer_latch_is_left_alone(database: AsyncConnection) -> None:
+    newer = await start(database, STARTED, NOON)
+    good = await start(database, STARTED, after(1))
+    await database.execute(
+        """UPDATE events SET data = '{"type": "from_the_future"}' WHERE run_id = %s""", [newer]
+    )
+    clock = PretendClock(after(2))
+    failures: list[tuple[UUID, str]] = []
 
     def failed(run_id: UUID, error: Exception) -> None:
-        failures.append((run_id, type(error)))
+        failures.append((run_id, type(error).__name__))
 
-    async def work_until(seconds: float) -> None:
-        clock.time = after(seconds)
-        find_agent = agents.__getitem__  # raises a LookupError if there's no such agent
-        async with asyncio.timeout(5):
-            while await take_a_turn(database, clock, LEASE, find_agent, ignore, failed):
-                pass
+    while await take_a_turn(database, clock, LEASE, lambda name: new_agent(), ignore, failed):
+        pass
 
-    await work_until(seconds=1)
-    assert len(failures) == 1
-    assert issubclass(failures[0][1], problem)
-    assert failures[0][0] == bad
-    assert await history(database, good) == WHOLE_RUN  # the other run didn't have to wait
+    assert failures == [(newer, "ValidationError")]
+    assert await history(database, good) == WHOLE_RUN
+    clock.advance(59)
+    assert not await take_a_turn(database, clock, LEASE, lambda name: new_agent(), ignore, failed)
+    clock.advance(1)
+    assert await take_a_turn(database, clock, LEASE, lambda name: new_agent(), ignore, failed)
 
-    await work_until(seconds=60.9)
-    assert len(failures) == 1
-    await work_until(seconds=61)
-    assert failures == [failures[0]] * 2
 
-    agents["bad"] = new_agent()  # somebody repaired it
-    await work_until(seconds=121)
-    events = await history(database, bad)
-    unsure = [event for event in events if isinstance(event, ActionUnsure)]
-    assert len(unsure) == (0 if problem is LookupError else 2)  # without an agent, nothing is sent
-    assert [e for e in events[1:] if not isinstance(e, ActionSent | ActionUnsure)] == [
-        e for e in WHOLE_RUN[1:] if not isinstance(e, ActionSent)
-    ]
+async def test_a_problem_isnt_saved_if_the_run_is_lost(database: AsyncConnection) -> None:
+    run_id = await start(database, STARTED, NOON)
+
+    async with await another(database) as other:
+
+        def somebody_else_takes_it(name: str) -> Agent:
+            other.pgconn.exec_(b"UPDATE runs SET ticket = ticket + 1")
+            raise LookupError
+
+        assert await take_a_turn(
+            database, PretendClock(), LEASE, somebody_else_takes_it, ignore, stop
+        )
+
+    assert await history(database, run_id) == [STARTED]
+    assert await lease_ends_at(database) == after(30)  # the other worker still has it
 
 
 async def test_stops_when_the_database_is_gone(database: AsyncConnection) -> None:
@@ -730,7 +815,8 @@ async def test_ctrl_c_works_when_postgres_has_just_gone(
         ("append", {"support": new_agent()}, 1, 2),
         ("append", {"support": new_agent()}, 2, 4),  # it finishes "sent", the call and the result
         ("put_back", {"support": new_agent()}, 1, 2),
-        ("put_back", {}, 1, 1),  # the run has an error, because there's no such agent
+        ("append", {}, 1, 2),  # the run has an error, because there's no such agent
+        ("put_back", {}, 1, 2),
     ],
 )
 async def test_ctrl_c_can_come_at_any_moment(
@@ -756,12 +842,9 @@ async def test_ctrl_c_can_come_at_any_moment(
         await asyncio.sleep(0.02)
         return result
 
-    def failed(run_id: UUID, error: Exception) -> None:
-        assert agents == {}
-
     monkeypatch.setattr(f"latch.worker.loop.{slow}", slower)
     worker = asyncio.create_task(
-        work(database, PretendClock(), LEASE, agents.__getitem__, ignore, failed, waiting.set)
+        work(database, PretendClock(), LEASE, agents.__getitem__, ignore, stop, waiting.set)
     )
     async with asyncio.timeout(5):
         await now.wait()
@@ -773,11 +856,12 @@ async def test_ctrl_c_can_come_at_any_moment(
             await worker
 
     saved = await history(database, run_id)
+    expected = WHOLE_RUN if agents else [STARTED, TryFailed(reason="KeyError('support')")]
     if twice:
         assert before <= len(saved) <= events
-        assert saved == WHOLE_RUN[: len(saved)]
+        assert saved == expected[: len(saved)]
     else:
-        assert saved == WHOLE_RUN[:events]  # a turn that had begun is finished
+        assert saved == expected[:events]  # a turn that had begun is finished
         if agents:
             assert await claim(database, NOON) is not None
             return
@@ -793,9 +877,10 @@ async def test_ctrl_c_while_a_save_is_refused(
     async def late_append(
         connection: AsyncConnection, run_id: UUID, ticket: int, event: Event, status: Status
     ) -> int:
-        assert await claim(connection, after(40)) == (run_id, "support", 2)
-        saving.set()
-        await asyncio.sleep(0.02)
+        if not saving.is_set():  # somebody else takes the run, just before the first save
+            assert await claim(connection, after(40)) == (run_id, "support", 2)
+            saving.set()
+            await asyncio.sleep(0.02)
         return await runs.append(connection, run_id, ticket, event, status)
 
     monkeypatch.setattr("latch.worker.loop.append", late_append)

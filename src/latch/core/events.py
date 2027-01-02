@@ -74,6 +74,20 @@ class ActionUnsure(BaseModel, frozen=True, extra="forbid"):
     reason: Text
 
 
+class TryFailed(BaseModel, frozen=True, extra="forbid"):
+    """A step ended with an error, but nothing was sent. So it can simply be done again."""
+
+    type: Literal["try_failed"] = "try_failed"
+    reason: Text
+
+
+class RunWaiting(BaseModel, frozen=True, extra="forbid"):
+    """Latch can't go on by itself. Nobody works on the run until a person has helped."""
+
+    type: Literal["run_waiting"] = "run_waiting"
+    reason: Text
+
+
 class RunFinished(BaseModel, frozen=True, extra="forbid"):
     type: Literal["run_finished"] = "run_finished"
     answer: Text
@@ -93,6 +107,8 @@ Event = (
     | ActionSent
     | ActionSettled
     | ActionUnsure
+    | TryFailed
+    | RunWaiting
     | RunFinished
     | RunStopped
 )

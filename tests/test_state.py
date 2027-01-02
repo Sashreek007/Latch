@@ -12,6 +12,8 @@ from latch.core.events import (
     RunFinished,
     RunStarted,
     RunStopped,
+    RunWaiting,
+    TryFailed,
 )
 from latch.core.state import RunState, apply, fold
 
@@ -51,7 +53,9 @@ def test_an_unsure_action_is_not_a_finished_step() -> None:
     sent = RunState(open_action=PLANNED, action_status="sent", steps=1, last_tool="look_up_order")
     unsure = ActionUnsure(action_id="a2", reason="TimeoutError()")
 
-    assert apply(sent, unsure) == replace(sent, action_status="unsure")
+    assert apply(sent, unsure) == replace(
+        sent, action_status="unsure", failed_tries=1, last_problem=unsure.reason
+    )
 
 
 @pytest.mark.parametrize("status", ["sent", "unsure", "planned"])
@@ -86,6 +90,20 @@ def test_a_stopped_run_is_not_done() -> None:
     assert apply(before, RunStopped(reason="It wasn't finished")) == RunState(
         status="stopped", steps=50, last_tool="look_up_order", last_result="A blue mug"
     )
+
+
+def test_a_failed_try_leaves_the_action_where_it_was() -> None:
+    planned = RunState(open_action=PLANNED, action_status="planned", failed_tries=2)
+
+    assert apply(planned, TryFailed(reason="No table")) == replace(
+        planned, failed_tries=3, last_problem="No table"
+    )
+
+
+def test_a_waiting_run_is_not_ready() -> None:
+    planned = RunState(open_action=PLANNED, action_status="unsure", failed_tries=5)
+
+    assert apply(planned, RunWaiting(reason="It failed")) == replace(planned, status="waiting")
 
 
 def test_fold_goes_through_all_the_events() -> None:

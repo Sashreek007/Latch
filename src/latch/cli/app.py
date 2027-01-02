@@ -23,6 +23,8 @@ from latch.core.events import (
     RunFinished,
     RunStarted,
     RunStopped,
+    RunWaiting,
+    TryFailed,
 )
 from latch.store.clock import PostgresClock
 from latch.store.database import connect, connect_again
@@ -217,7 +219,7 @@ def describe(number: int, event: Event) -> str:
             text = ""
         case ActionSettled(outcome=outcome, result=result):
             text = f"{outcome}: {result!r}"
-        case ActionUnsure(reason=reason):
+        case ActionUnsure(reason=reason) | TryFailed(reason=reason) | RunWaiting(reason=reason):
             text = reason
         case RunFinished(answer=answer):
             text = f"{answer!r}"

@@ -15,9 +15,11 @@ from latch.core.events import (
     RunFinished,
     RunStarted,
     RunStopped,
+    RunWaiting,
+    TryFailed,
 )
 
-Status = Literal["ready", "done", "stopped"]
+Status = Literal["ready", "waiting", "done", "stopped"]
 
 
 @dataclass(frozen=True)
@@ -31,6 +33,8 @@ class RunState:
     last_tool: str | None = None  # the tool of the last action that ended
     last_outcome: Outcome | None = None
     last_result: str | None = None
+    failed_tries: int = 0  # since the last time that something worked
+    last_problem: str | None = None  # why the last one failed
 
 
 def apply(state: RunState, event: Event) -> RunState:
@@ -39,11 +43,14 @@ def apply(state: RunState, event: Event) -> RunState:
         case RunStarted():
             return replace(state, status="ready")
         case ActionPlanned():
-            return replace(state, open_action=event, action_status="planned")
+            return replace(state, open_action=event, action_status="planned", failed_tries=0)
         case ActionSent():
             return replace(state, action_status="sent")
-        case ActionUnsure():
-            return replace(state, action_status="unsure")
+        case ActionUnsure(reason=reason):
+            tries = state.failed_tries + 1
+            return replace(state, action_status="unsure", failed_tries=tries, last_problem=reason)
+        case TryFailed(reason=reason):
+            return replace(state, failed_tries=state.failed_tries + 1, last_problem=reason)
         case ActionSettled():
             return replace(
                 state,
@@ -53,7 +60,10 @@ def apply(state: RunState, event: Event) -> RunState:
                 last_tool=state.open_action.tool if state.open_action else None,
                 last_outcome=event.outcome,
                 last_result=event.result,
+                failed_tries=0,
             )
+        case RunWaiting():
+            return replace(state, status="waiting")
         case RunFinished():
             return replace(state, status="done")
         case RunStopped():

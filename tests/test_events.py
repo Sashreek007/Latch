@@ -12,6 +12,8 @@ from latch.core.events import (
     RunFinished,
     RunStarted,
     RunStopped,
+    RunWaiting,
+    TryFailed,
     from_json,
     to_json,
 )
@@ -24,6 +26,8 @@ EVENTS = [
     ActionSent(action_id="a1"),
     ActionSettled(action_id="a1", outcome="happened", result='He said "thanks" 💙\n'),
     ActionUnsure(action_id="a1", reason="TimeoutError()"),
+    TryFailed(reason="ValueError()"),
+    RunWaiting(reason="It failed 5 times"),
     RunFinished(answer=""),
     RunStopped(reason="It wasn't finished"),
 ]

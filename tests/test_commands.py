@@ -229,23 +229,34 @@ async def test_says_when_there_is_no_such_agent(
     assert await cursor.fetchall() == []
 
 
-async def test_one_bad_run_does_not_stop_the_worker(
-    database: AsyncConnection, capfd: pytest.CaptureFixture[str]
-) -> None:
+async def test_one_bad_run_does_not_stop_the_worker(database: AsyncConnection) -> None:
     clock = PostgresClock(database)
     bad = await start(database, RunStarted(agent="gone", task=TASK), await clock.now())
     good = await start(database, RunStarted(agent="support", task=TASK), await clock.now())
 
+    problem, *others = work(11)
+
+    assert others == [f"{str(good)[:8]}  {line}" for line in LINES[1:]]
+    reason = """LookupError("There is no agent 'gone', only: support")"""
+    assert problem == f"{str(bad)[:8]}    2  try_failed      {reason}"
+    assert sorted(await overview(database, await clock.now())) == sorted(
+        [(bad, "gone", 2, "asleep"), (good, "support", 11, "done")]
+    )
+
+
+async def test_says_when_a_run_is_too_new(
+    database: AsyncConnection, capfd: pytest.CaptureFixture[str]
+) -> None:
+    clock = PostgresClock(database)
+    newer = await start(database, RunStarted(agent="support", task=TASK), await clock.now())
+    await database.execute("""UPDATE events SET data = '{"type": "from_the_future"}'""")
+    good = await start(database, RunStarted(agent="support", task=TASK), await clock.now())
+
     assert work(10) == [f"{str(good)[:8]}  {line}" for line in LINES[1:]]
 
-    err = capfd.readouterr().err.removesuffix(f"\n{FINISHING}")  # if it was still saving
-    assert err == (
-        f"{str(bad)[:8]}  Looking at it again in a minute."
-        " LookupError: There is no agent 'gone', only: support\n"
-    )
-    assert sorted(await overview(database, await clock.now())) == sorted(
-        [(bad, "gone", 1, "asleep"), (good, "support", 11, "done")]
-    )
+    err = capfd.readouterr().err
+    assert err.startswith(f"{str(newer)[:8]}  Looking at it again in a minute. ValidationError: ")
+    assert "from_the_future" in err
 
 
 def test_says_when_there_is_no_such_run() -> None:
