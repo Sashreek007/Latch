@@ -46,7 +46,7 @@ async def test_without_any_trouble(workers: tuple[AsyncConnection, ...], kind: K
     assert story.events[-1] == RunFinished(answer="Done")
     assert not any(isinstance(event, ActionUnsure) for event in story.events)
     paid = [payment.amount for payment in story.record]
-    assert paid == ([] if kind in ("read", "local") else [usd(AMOUNT)])
+    assert paid == ([] if kind == "read" else [usd(AMOUNT)])
     assert story.bill == [QUESTION, QUESTION]
 
 
@@ -89,10 +89,8 @@ async def test_dies_twice(workers: tuple[AsyncConnection, ...]) -> None:
 async def test_undoes_what_a_local_tool_wrote(workers: tuple[AsyncConnection, ...]) -> None:
     normal = await play(Case("local"), workers)
     inside = place(normal, "in the transaction, after writing")
-    await workers[0].execute("TRUNCATE lab_payments")
-    await play(Case("local", crashes=(inside,)), workers)
-    cursor = await workers[0].execute("SELECT count(*) FROM lab_payments")
-    assert await cursor.fetchone() == (1,)
+    story = await play(Case("local", crashes=(inside,)), workers)
+    assert len(story.record) == 1
 
 
 async def test_a_frozen_worker_wakes_up(workers: tuple[AsyncConnection, ...]) -> None:
@@ -125,8 +123,9 @@ async def test_the_same_recipe_gives_the_same_story(workers: tuple[AsyncConnecti
     assert one.record[0].key != two.record[0].key  # it contains the run's id, and that's random
     for story in (one, two):
         assert len(story.record) == 1
-    same = [replace(story, record=[payment.at for payment in story.record]) for story in (one, two)]
-    assert same[0] == same[1]
+    at = [[payment.at for payment in story.record] for story in (one, two)]
+    assert at[0] == at[1]
+    assert replace(one, tool=two.tool, record=two.record) == two
 
 
 async def test_chance_is_the_same_each_time(workers: tuple[AsyncConnection, ...]) -> None:

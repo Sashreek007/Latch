@@ -31,7 +31,7 @@ If a run has an error, for example in a tool, the worker saves it and goes on wi
 
 A run that isn't finished after 50 steps is probably going in circles, so Latch stops it. It's in the list of `latch waiting` too.
 
-`uv run latch runs` lists all runs and where each one is. `uv run latch show` and a run's id prints everything that happened in it.
+`uv run latch runs` lists all runs and where each one is. `uv run latch show` and a run's id prints everything that happened in it. `uv run latch check` and a run's id works out from these events how the run's tables have to look, and tells you if something doesn't fit.
 
 The third example makes a refund with a pretend payment service, which is a program of its own. So you need three terminals:
 
