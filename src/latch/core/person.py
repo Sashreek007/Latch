@@ -1,6 +1,7 @@
 """How a person can help a run that Latch can't go on with by itself."""
 
 from latch.core.events import ActionSettled, Event, PersonDecided
+from latch.core.retry import MAX_TRIES
 from latch.core.state import RunState
 
 
@@ -24,3 +25,18 @@ def answer(state: RunState, happened: bool) -> list[Event]:
         PersonDecided(decision=decision),
         ActionSettled(action_id=action_id, outcome=decision, result=result),
     ]
+
+
+def can_go_on(state: RunState) -> bool:
+    """Latch gave up, but it does no harm to let it try again."""
+    gave_up = state.status == "waiting" and state.failed_tries >= MAX_TRIES
+    return gave_up or state.status == "stopped"
+
+
+def go_on(state: RunState) -> list[Event]:
+    """Gives the run five more tries, and 50 more steps."""
+    if can_answer(state) and state.open_action is not None and not can_go_on(state):
+        raise NoQuestion(f"First, somebody has to find out if {state.open_action.tool} happened.")
+    if not can_go_on(state):
+        raise NoQuestion(f"This run doesn't have to be continued. It's {state.status}.")
+    return [PersonDecided(decision="go_on")]

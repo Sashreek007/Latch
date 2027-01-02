@@ -33,6 +33,7 @@ EVENTS = [
     TryFailed(reason="ValueError()"),
     RunWaiting(reason="It failed 5 times"),
     PersonDecided(decision="did_not_happen"),
+    PersonDecided(decision="go_on"),
     RunFinished(answer=""),
     RunStopped(reason="It wasn't finished"),
 ]

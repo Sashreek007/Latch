@@ -125,6 +125,7 @@ async def test_waiting_lists_the_runs_that_need_a_person(database: AsyncConnecti
 
     assert (await asyncio.to_thread(latch, "waiting")).output.splitlines() == [
         f"{stopped}  circles       It wasn't finished after 50 steps",
+        f"  To try again:   latch continue {stopped}",
         f"{waiting}  emails        Nobody knows if send_email happened",
         "  send_email {'order': 1042}",
         f"  Find out, then: latch answer {waiting} happened",
@@ -158,6 +159,17 @@ async def test_a_person_can_answer(
     unknown = await asyncio.to_thread(latch, "answer", nobody, word)
     assert (unknown.exit_code, unknown.stderr) == (1, f"There is no run {nobody}\n")
     assert (await asyncio.to_thread(latch, "answer", run_id, "maybe")).exit_code == 2
+
+
+async def test_a_person_can_let_a_run_go_on(database: AsyncConnection) -> None:
+    run_id = str(await add_run(database, CIRCLES))
+    saved = (await asyncio.to_thread(latch, "continue", run_id)).output
+    assert saved == "  3  person_decided  go_on\n"
+    assert (await asyncio.to_thread(latch, "show", run_id)).output.endswith(saved)
+
+    again = await asyncio.to_thread(latch, "continue", run_id)
+    problem = "This run doesn't have to be continued. It's ready.\n"
+    assert (again.exit_code, again.stderr) == (1, problem)
 
 
 async def test_shows_why_an_action_is_unsure(database: AsyncConnection) -> None:

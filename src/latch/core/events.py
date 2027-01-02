@@ -95,7 +95,7 @@ class PersonDecided(BaseModel, frozen=True, extra="forbid"):
     """A person has helped, so the run can go on."""
 
     type: Literal["person_decided"] = "person_decided"
-    decision: Literal["happened", "did_not_happen"]
+    decision: Literal["happened", "did_not_happen", "go_on"]
 
 
 class RunFinished(BaseModel, frozen=True, extra="forbid"):

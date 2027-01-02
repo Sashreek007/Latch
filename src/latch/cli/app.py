@@ -28,7 +28,7 @@ from latch.core.events import (
     RunWaiting,
     TryFailed,
 )
-from latch.core.person import NoQuestion, answer, can_answer
+from latch.core.person import NoQuestion, answer, can_answer, can_go_on, go_on
 from latch.core.state import RunState, fold
 from latch.store.clock import PostgresClock
 from latch.store.database import connect, connect_again
@@ -169,6 +169,8 @@ def list_runs_that_need_a_person() -> None:
                 if can_answer(state):
                     typer.echo(f"  Find out, then: latch answer {run_id} happened")
                     typer.echo(f"              or: latch answer {run_id} did-not-happen")
+                if can_go_on(state):
+                    typer.echo(f"  To try again:   latch continue {run_id}")
         typer.echo(f"{len(stuck)} of {len(runs)} need a person")
 
     run(command())
@@ -183,6 +185,12 @@ class Answer(StrEnum):
 def answer_a_run(run_id: UUID, what: Answer) -> None:
     """Say if the run's last action happened, after you've found out. Then the run goes on."""
     help_a_run(run_id, lambda state: answer(state, what is Answer.happened))
+
+
+@app.command("continue")
+def continue_a_run(run_id: UUID) -> None:
+    """Let a run go on that was stopped, or that had five errors in a row."""
+    help_a_run(run_id, go_on)
 
 
 def help_a_run(run_id: UUID, choose: Callable[[RunState], Sequence[Event]]) -> None:

@@ -12,8 +12,9 @@ from latch.core.events import (
     RunStarted,
     RunStopped,
     RunWaiting,
+    TryFailed,
 )
-from latch.core.person import NoQuestion, answer, can_answer
+from latch.core.person import NoQuestion, answer, can_answer, can_go_on, go_on
 from latch.core.state import RunState, apply, fold
 
 EMAIL = ActionPlanned(action_id="a1", tool="send_email", arguments={"order": 1042})
@@ -42,10 +43,11 @@ def test_an_answer_settles_the_action() -> None:
     ]
 
 
-def test_after_a_decision_the_run_is_ready_and_has_five_new_tries() -> None:
-    tired = replace(WAITING, failed_tries=5)
-    ready = replace(tired, status="ready", failed_tries=0)
+def test_after_a_decision_the_run_has_new_tries_and_new_steps() -> None:
+    tired = replace(WAITING, failed_tries=5, steps=7, steps_before=3)
+    ready = replace(tired, status="ready", failed_tries=0, steps_before=7)
     assert apply(tired, PersonDecided(decision="happened")) == ready
+    assert apply(tired, PersonDecided(decision="go_on")) == ready
 
 
 @pytest.mark.parametrize(
@@ -62,3 +64,43 @@ def test_without_a_question_there_is_no_answer(state: RunState, where: str) -> N
     assert not can_answer(state)
     with pytest.raises(NoQuestion, match=f"It's {where}"):
         answer(state, happened=True)
+
+
+STARTED = UNSURE[0]
+GO_ON = [PersonDecided(decision="go_on")]
+
+
+@pytest.mark.parametrize(
+    "state",
+    [
+        fold([STARTED, RunStopped(reason="It wasn't finished after 50 steps")]),
+        fold([STARTED, *[TryFailed(reason="ValueError()")] * 5, RunWaiting(reason="5 times")]),
+        replace(WAITING, failed_tries=5),  # a person may also find out if it happened
+    ],
+)
+def test_latch_can_try_again_after_it_gave_up(state: RunState) -> None:
+    assert can_go_on(state)
+    assert go_on(state) == GO_ON
+
+
+def test_an_unsure_action_needs_an_answer_first() -> None:
+    """Latch would only ask the same question again."""
+    for tries in (1, 4):
+        state = replace(WAITING, failed_tries=tries)
+        assert not can_go_on(state)
+        with pytest.raises(NoQuestion, match="First, .* find out if send_email happened"):
+            go_on(state)
+
+
+@pytest.mark.parametrize(
+    ("state", "where"),
+    [
+        (fold([STARTED]), "ready"),
+        (fold([STARTED, *[TryFailed(reason="ValueError()")] * 5]), "ready"),
+        (fold([STARTED, RunFinished(answer="Done")]), "done"),
+    ],
+)
+def test_other_runs_cant_be_continued(state: RunState, where: str) -> None:
+    assert not can_go_on(state)
+    with pytest.raises(NoQuestion, match=f"doesn't have to be continued. It's {where}"):
+        go_on(state)
