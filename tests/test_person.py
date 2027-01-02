@@ -193,9 +193,9 @@ def test_a_no_settles_the_action() -> None:
 def test_a_decision_about_an_older_action_doesnt_count() -> None:
     """Somebody saw a1. In the meantime, others have decided it, and now the run waits with a2."""
     for decide in (approve, refuse):
-        with pytest.raises(NoQuestion, match="doesn't wait with a0. Look again"):
+        with pytest.raises(NoQuestion, match="doesn't wait with a0 any more"):
             decide(fold(NEEDS_YES), "a0")
-    with pytest.raises(NoQuestion, match="doesn't wait with a0. Look again"):
+    with pytest.raises(NoQuestion, match="doesn't wait with a0 any more"):
         answer(WAITING, "a0", happened=True)
 
 

@@ -1,5 +1,7 @@
 """How a person can help a run that Latch can't go on with by itself."""
 
+from typing import Literal
+
 from latch.core.events import MODEL, ActionSettled, Event, PersonDecided
 from latch.core.money import Money
 from latch.core.retry import MAX_TRIES
@@ -8,6 +10,24 @@ from latch.core.state import RunState
 
 class NoQuestion(Exception):
     """The run doesn't need this kind of help, or somebody else was faster."""
+
+
+# What a person can say to a run that waits. A cancel is possible too, but that isn't an answer.
+Choice = Literal["approve", "refuse", "happened", "did_not_happen", "go_on", "add_money"]
+
+
+def choices(state: RunState) -> list[Choice]:
+    """What the run is waiting for. Nothing means that it doesn't need anybody."""
+    if state.approve is not None:
+        return ["approve", "refuse"]
+    found: list[Choice] = []
+    if can_answer(state):
+        found.extend(("happened", "did_not_happen"))
+    if can_go_on(state):
+        found.append("go_on")
+    if state.empty is not None and not state.empty.shared:
+        found.append("add_money")
+    return found
 
 
 def can_answer(state: RunState) -> bool:
@@ -33,11 +53,16 @@ def answer(state: RunState, action_id: str, happened: bool) -> list[Event]:
     ]
 
 
-def approve(state: RunState, action_id: str) -> list[Event]:
-    """Says yes to exactly the action that the run waits with."""
+def approve(state: RunState, action_id: str, seen: str | None = None) -> list[Event]:
+    """Says yes to exactly the action that the run waits with.
+
+    `seen` is the fingerprint of what the person has looked at, if that's known.
+    """
     if state.approve is None:
         raise NoQuestion(f"This run doesn't wait for a yes. It's {state.status}.")
     check_name(state, action_id)
+    if seen not in (None, state.approve):
+        raise NoQuestion("This isn't what you've seen any more. Look at it again.")
     return [PersonDecided(decision="approved", action_id=action_id, fingerprint=state.approve)]
 
 
@@ -56,7 +81,7 @@ def refuse(state: RunState, action_id: str) -> list[Event]:
 def check_name(state: RunState, action_id: str) -> None:
     """Somebody else may have been faster, and now the run waits with an action they didn't see."""
     if state.open_action is None or state.open_action.action_id != action_id:
-        raise NoQuestion(f"This run doesn't wait with {action_id}. Look again: latch waiting")
+        raise NoQuestion(f"This run doesn't wait with {action_id} any more. Look at it again.")
 
 
 def can_go_on(state: RunState) -> bool:

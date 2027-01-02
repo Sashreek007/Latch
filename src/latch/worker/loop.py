@@ -284,7 +284,8 @@ async def do(
             raise StillUnsure(f"It can't be sent again. {why}")
         if state.approved is not None:
             why = f"It's not what was approved any more. {why}"
-        return await turn.save(state, RunWaiting(reason=why, approve=exactly))
+        waiting = RunWaiting(reason=why, approve=exactly, spends=tool.cost(arguments))
+        return await turn.save(state, waiting)
 
     # A later try doesn't need more money. The action happens once at most, so it costs that once.
     # Only a tool that reads may happen twice, so that one has to pay for each try.
