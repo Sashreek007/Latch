@@ -129,7 +129,7 @@ It's Claude Sonnet, unless `CLAUDE_MODEL` says `claude-opus-5-6`. If Claude says
 scripts/check.sh           # check the style, the types and which folder uses which
 uv run pytest              # run the tests. They need no sign-in.
 uv run latch-lab run --quick   # crash a worker at every place, in about a minute
-uv run python -m compare.crash --runs 1   # the same crash for Latch and for a plain loop
+uv run --group compare python -m compare.crash --runs 1   # the same crash for Latch, LangGraph, DBOS and a plain loop
 ASK_CLAUDE=yes uv run pytest tests/test_stories.py   # with the real Claude, for about 5 cents
 ```
 
