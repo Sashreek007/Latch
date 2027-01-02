@@ -14,12 +14,18 @@ jobs:
     steps:
       - name: Download the project
         uses: actions/checkout@v7
+        with:
+          fetch-depth: 0 # all commits, so that we can look for keys in them
       - name: Install uv
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       - name: Install Python and the libraries
         run: uv sync --locked --group compare
       - name: Check the style, the types and the folder rules
         run: scripts/check.sh
+      - name: No keys or passwords, also not in old commits
+        run: docker run --rm --volume "$PWD:/latch" "$image" git --redact /latch
+        env:
+          image: ghcr.io/gitleaks/gitleaks@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f # v8.30.1
 
   tests:
     name: Tests
