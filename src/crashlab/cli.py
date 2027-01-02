@@ -35,10 +35,10 @@ def run(
         list[Kind] | None, typer.Option(help="Only tools of this kind. Can be used twice.")
     ] = None,
     quick: Annotated[
-        bool, typer.Option("--quick", help="Leave out the cases with two crashes.")
+        bool, typer.Option("--quick", help="Leave out the cases with two troubles at once.")
     ] = False,
     bug: Annotated[
-        Literal["B1", "B2", "B3", "B4", "B5", "B6", "B7", "B8", "B9"] | None,
+        Literal["B1", "B2", "B3", "B4", "B5", "B6", "B7", "B8", "B9", "B10"] | None,
         typer.Option(help="Plant this bug in Latch first. Then promises have to break."),
     ] = None,
 ) -> None:
@@ -65,7 +65,7 @@ def try_all_bugs() -> None:
     for name, bug in BUGS.items():
         results = found[name]
         wrong = [result for result in results if is_wrong(result)]
-        typer.echo(f"{name}  {bug.what:38}{len(wrong):>6,} of {len(results):,} cases broken")
+        typer.echo(f"{name:3}  {bug.what:38}{len(wrong):>6,} of {len(results):,} cases broken")
         typer.echo("\n".join(counted(wrong)))
         if not any(why.startswith(bug.noticed) for result in wrong for why in result.broken):
             missed.append(name)
@@ -128,6 +128,7 @@ def table(results: Sequence[Result], bug: str | None = None) -> Iterator[str]:
         numbers = [len(row), kept, len(row) - kept - wrong, wrong, paid[0], paid[1], paid[2]]
         yield line.format(kind, twist, *(f"{number:,}" for number in numbers))
     yield '\nIn the rows called "twice", the agent wants to pay two times. In others, it\'s wrong.'
+    yield from cancelled(results)
     yield "\nLeft out:"
     yield from (f"  {what}" for what in LEFT_OUT)
     wrong = [result for result in results if is_wrong(result)]
@@ -139,6 +140,16 @@ def table(results: Sequence[Result], bug: str | None = None) -> Iterator[str]:
         yield from counted(wrong)
         again = f"{wrong[0].case} --bug {bug}" if bug else str(wrong[0].case)
         yield f"\nTo see one: latch-lab run --case {again}"
+
+
+def cancelled(results: Sequence[Result]) -> Iterator[str]:
+    """How the runs ended that somebody has cancelled. All of them would be wrong too."""
+    asked = [result for result in results if result.case.cancel is not None]
+    ended = [result for result in asked if result.cancelled]
+    paid = sum(result.paid > 0 for result in ended)
+    if asked:
+        yield f"\nIn {len(asked):,} cases, a person cancels. {len(ended):,} of these runs end"
+        yield f"as cancelled, and {paid:,} of them had paid already. In the others, it's too late."
 
 
 def counted(wrong: Iterable[Result]) -> Iterator[str]:

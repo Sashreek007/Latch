@@ -8,6 +8,7 @@ from crashlab.trouble import Trouble, WorkerDied, around_the_worker
 from latch.core.events import ActionUnsure, RunFinished, RunStarted
 from latch.core.steps import Answer, UseTool
 from latch.models.scripted import ScriptedModel
+from latch.store import runs
 from latch.store.runs import LEASE, history, start
 from latch.tools.tool import tool
 from latch.worker import loop
@@ -77,6 +78,19 @@ async def test_dies_at_any_place(database: AsyncConnection, place: int) -> None:
     assert sum(isinstance(event, ActionUnsure) for event in events) == unsure
 
 
+async def test_a_person_tries_it_until_the_run_isnt_busy(database: AsyncConnection) -> None:
+    await start(database, STARTED, NOON)
+    tried: list[int] = []
+
+    async def try_to_cancel() -> bool:
+        tried.append(len(trouble.places))
+        return len(tried) == 3
+
+    trouble = Trouble(cancel=4, try_to_cancel=try_to_cancel)
+    await work(database, trouble)
+    assert tried == [4, 5, 6]
+
+
 async def test_nothing_in_latch_can_catch_it(database: AsyncConnection) -> None:
     await start(database, STARTED, NOON)
     errors: list[Exception] = []
@@ -94,8 +108,11 @@ async def test_nothing_in_latch_can_catch_it(database: AsyncConnection) -> None:
 
 
 async def test_leaves_latch_as_it_was() -> None:
-    before = (loop.append, loop.put_back)
+    def parts() -> tuple[object, ...]:
+        return loop.append, loop.put_back, runs.PATIENCE
+
+    before = parts()
     with pytest.raises(WorkerDied), around_the_worker(Trouble()):
-        assert (loop.append, loop.put_back) != before
+        assert not any(now is then for now, then in zip(parts(), before, strict=True))
         raise WorkerDied
-    assert (loop.append, loop.put_back) == before
+    assert parts() == before

@@ -40,17 +40,20 @@ class Case:
     fate: Fate = "ok"
     twist: Twist = "plain"
     crashes: tuple[int, ...] = ()  # the places where the worker dies
+    cancel: int | None = None  # the place where a person cancels the run
     freeze: int | None = None  # the place where it freezes, until another one has gone on
 
     def __str__(self) -> str:
         """Its name says everything about it, so it can be played again."""
         words = [self.kind, self.fate, self.twist, *(f"crash{place}" for place in self.crashes)]
+        if self.cancel is not None:
+            words.append(f"cancel{self.cancel}")
         if self.freeze is not None:
             words.append(f"freeze{self.freeze}")
         return "/".join(words)
 
 
-PARTS = re.compile(r"([a-z]+)/([a-z-]+)/([a-z]+)((?:/crash\d+)*)(?:/freeze(\d+))?")
+PARTS = re.compile(r"([a-z]+)/([a-z-]+)/([a-z]+)((?:/crash\d+)*)(?:/cancel(\d+))?(?:/freeze(\d+))?")
 
 
 def from_name(name: str) -> Case:
@@ -58,13 +61,14 @@ def from_name(name: str) -> Case:
     parts = PARTS.fullmatch(name)
     if parts is None:
         raise ValueError(f"{name!r} isn't a case. They look like {Case('keyed', crashes=(14,))}")
-    kind, fate, twist, crashes, freeze = parts.groups()
+    kind, fate, twist, crashes, cancel, freeze = parts.groups()
     return TypeAdapter(Case).validate_python(
         {
             "kind": kind,
             "fate": fate,
             "twist": twist,
             "crashes": re.findall(r"\d+", crashes),
+            "cancel": cancel,
             "freeze": freeze,
         }
     )

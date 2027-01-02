@@ -17,7 +17,7 @@ from crashlab.promises import PROMISES
 from crashlab.recipe import FATES, KINDS, TWISTS, Case, from_name
 from latch.store.database import LOCAL
 
-ONE, TWO, THREE, FOUR, FIVE, TABLES = PROMISES
+ONE, TWO, THREE, FOUR, FIVE, CANCEL, TABLES = PROMISES
 CALM = list(calm_cases())
 
 
@@ -27,9 +27,14 @@ def test_a_name_says_everything() -> None:
         Case("keyed", "reply-lost", crashes=(3, 14)),
         Case("keyed", "reply-lost", freeze=3),
         Case("keyed", "reply-lost", "tight", (3,)),
+        Case("keyed", "reply-lost", cancel=3),
+        Case("keyed", "reply-lost", crashes=(14,), cancel=3),
+        Case("keyed", "reply-lost", cancel=3, freeze=14),
     ]
     assert str(troubled[1]) == "keyed/reply-lost/plain/crash3/crash14"
     assert str(troubled[2]) == "keyed/reply-lost/plain/freeze3"
+    assert str(troubled[5]) == "keyed/reply-lost/plain/crash14/cancel3"
+    assert str(troubled[6]) == "keyed/reply-lost/plain/cancel3/freeze14"
     cases = [*CALM, *troubled]
     assert len({str(case) for case in cases}) == len(cases)
     assert [from_name(str(case)) for case in cases] == cases
@@ -52,7 +57,7 @@ def test_every_combination_that_is_possible() -> None:
         *(("read", fate, twist) for fate in FATES for twist in ("asks", "changed")),
     }
     assert {case.kind for case in calm_cases(["blind", "read"])} == {"blind", "read"}
-    assert all(not case.crashes and case.freeze is None for case in CALM)
+    assert all(case == Case(case.kind, case.fate, case.twist) for case in CALM)
 
 
 class ShortPlay:
@@ -79,9 +84,21 @@ async def test_trouble_at_every_place(monkeypatch: pytest.MonkeyPatch) -> None:
     two = ["/crash1/crash2", "/crash1/crash3", "/crash1/crash4"]
     two += ["/crash2/crash3", "/crash2/crash4", "/crash3/crash4"]
     freezes = ["/freeze1", "/freeze2", "/freeze3"]
-    assert sorted(await troubles(Case("keyed"), quick=False)) == sorted(["", *one, *two, *freezes])
-    for calm, quick in ((Case("keyed"), True), (Case("keyed", twist="asks"), False)):
-        assert sorted(await troubles(calm, quick)) == sorted(["", *one, *freezes])
+    cancels = ["/cancel1", "/cancel2", "/cancel3"]
+    both = ["/crash1/cancel2", "/crash1/cancel3", "/crash1/cancel4"]  # first the crash
+    both += ["/crash2/cancel3", "/crash2/cancel4", "/crash3/cancel4"]
+    both += ["/crash1/cancel1", "/crash2/cancel1", "/crash3/cancel1"]  # first the cancel
+    both += ["/crash2/cancel2", "/crash3/cancel2", "/crash3/cancel3"]
+    both += ["/cancel1/freeze1", "/cancel1/freeze2", "/cancel1/freeze3"]
+    both += ["/cancel2/freeze2", "/cancel2/freeze3", "/cancel3/freeze3"]
+
+    plain, asks = Case("keyed"), Case("keyed", twist="asks")
+    single = ["", *one, *freezes]
+    assert sorted(await troubles(asks, quick=True)) == sorted(single)
+    assert sorted(await troubles(asks, quick=False)) == sorted([*single, *cancels])
+    assert sorted(await troubles(plain, quick=True)) == sorted([*single, *cancels])
+    everything = [*single, *cancels, *two, *both]
+    assert sorted(await troubles(plain, quick=False)) == sorted(everything)
 
 
 async def test_the_known_gap() -> None:
@@ -131,7 +148,11 @@ def test_the_table() -> None:
     lines = list(table(results))
     assert lines[5].startswith('\nIn the rows called "twice"')
     assert lines[6] == "\nLeft out:"
-    assert [line.split(",")[0] for line in lines[7:10]] == ["  local", "  read", "  two crashes"]
+    assert [line.split(",")[0] for line in lines[7:10]] == [
+        "  local",
+        "  read",
+        "  two troubles at once",
+    ]
     assert words([*lines[:5], *lines[10:]]) == [
         ["cases", "kept", "gap", "broken", "paid:", "never", "once", "twice"],
         ["read", "plain", "1", "1", "0", "0", "1", "0", "0"],
@@ -147,6 +168,14 @@ def test_the_table() -> None:
         "To see one: latch-lab run --case lookup/ok/plain/crash7".split(),
     ]
     assert list(table(results, "B3"))[-1] == lines[-1] + " --bug B3"
+
+
+def test_the_table_says_how_the_cancelled_runs_ended() -> None:
+    cancelled = [Result(Case("keyed", cancel=5), paid, {}, False, True) for paid in (0, 0, 1)]
+    too_late = Result(Case("keyed", cancel=29), 1, {}, False)
+    text = "\n".join(table([result(Case("keyed")), *cancelled, too_late]))
+    assert "In 4 cases, a person cancels. 3 of these runs end\nas cancelled, and 1 of them" in text
+    assert "a person cancels" not in "\n".join(table([result(Case("keyed"))]))
 
 
 def test_the_table_shows_only_ten_failures() -> None:
@@ -187,6 +216,9 @@ def test_all_cases_of_one_kind() -> None:
     for (_, twist), [cases, kept, gap, broken, never, once, twice] in rows.items():
         assert int(cases) > 40
         assert (kept, gap, broken) == (cases, "0", "0")
+        if twist == "plain":  # some of these are cancelled before they've paid
+            assert int(never) > 5 and int(once) > 40 and twice == "0"
+            continue
         paid = {"changed": (cases, "0", "0"), "twice": ("0", "0", cases)}
         assert (never, once, twice) == paid.get(twist, ("0", cases, "0"))
 
@@ -210,6 +242,18 @@ def test_tells_one_story() -> None:
 
     wrong = "'keyed/ok' isn't a case. They look like keyed/ok/plain/crash14"
     assert tell("keyed/ok") == (1, [wrong])
+
+
+@pytest.mark.parametrize("name", ["keyed/reply-lost/plain/cancel14", "local/ok/plain/cancel12"])
+def test_tells_the_story_of_a_cancel(name: str) -> None:
+    """The second one waits for a local tool, so the person has to try it again."""
+    outcome = CliRunner().invoke(app, ["run", "--case", name])
+    happened = [line[15:] for line in outcome.output.splitlines()]
+    assert happened.count("A PERSON CANCELS") == (2 if name.startswith("local") else 1)
+    assert ("but the run is busy" in happened) == name.startswith("local")
+    assert happened.count("the service pays $8.00") == (0 if name.startswith("local") else 1)
+    assert "run_cancelled" in outcome.output
+    assert outcome.output.endswith("All promises kept.\n")
 
 
 async def test_the_database_is_gone_afterwards() -> None:

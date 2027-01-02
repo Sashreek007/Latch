@@ -1,4 +1,4 @@
-"""Nine bugs that somebody could really write. Each one breaks Latch until its `with` is over.
+"""Ten bugs that somebody could really write. Each one breaks Latch until its `with` is over.
 
 They test the lab. If it doesn't notice a bug that we know about, it wouldn't notice others either.
 """
@@ -16,7 +16,15 @@ from uuid import UUID
 from psycopg import AsyncConnection
 
 from crashlab.trouble import Trouble
-from latch.core.events import ActionSent, ActionSettled, ActionUnsure, Event, Hold
+from latch.core import cancel, steps
+from latch.core.events import (
+    ActionSent,
+    ActionSettled,
+    ActionUnsure,
+    Event,
+    Hold,
+    RunCancelled,
+)
 from latch.core.fingerprint import fingerprint
 from latch.core.money import NOTHING, Money
 from latch.core.settle import (
@@ -186,6 +194,17 @@ def approve_by_name(trouble: Trouble) -> Generator[None]:
         yield
 
 
+@contextmanager
+def forget_what_was_sent(trouble: Trouble) -> Generator[None]:
+    """A cancelled run simply ends, and nobody finds out any more what happened to the money."""
+
+    def at_once(state: RunState) -> list[Event]:
+        return [RunCancelled()]
+
+    with patch.object(cancel, "ending", at_once), patch.object(steps, "ending", at_once):
+        yield
+
+
 @dataclass(frozen=True)
 class Bug:
     what: str
@@ -203,6 +222,7 @@ BUGS = {
     "B7": Bug("saves the result and the money apart", save_money_later, ("the tables",)),
     "B8": Bug("a yes counts for any amount", approve_by_name, ("5,",)),
     "B9": Bug("uses one key for the whole run", one_key_for_the_run, ("2,",)),
+    "B10": Bug("a cancel forgets what was sent", forget_what_was_sent, ("a cancel",)),
 }
 
 

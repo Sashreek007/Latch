@@ -14,6 +14,7 @@ from crashlab.recipe import Case
 from crashlab.services import BilledModel, Payment, Service, tool_of_kind
 from crashlab.trouble import Trouble, WorkerDied, around_the_worker
 from latch.cli.app import describe
+from latch.core.cancel import cancel
 from latch.core.events import MODEL, ActionPlanned, ActionSettled, Event
 from latch.core.money import NOTHING, Money, usd
 from latch.core.person import NoQuestion, answer, approve, can_answer, go_on, refuse
@@ -21,7 +22,7 @@ from latch.core.state import RunState
 from latch.core.steps import Answer, UseTool
 from latch.models.scripted import ScriptedModel
 from latch.store.check import check
-from latch.store.runs import LEASE, decide, history, start
+from latch.store.runs import LEASE, Busy, decide, history, start
 from latch.tools.tool import Tool
 from latch.worker.loop import Agent, take_a_turn
 
@@ -69,7 +70,14 @@ class Play:
         self.first, self.second = first, second
         self.time = Time()
         self.diary = Diary(self.time)
-        self.trouble = Trouble(case.crashes, case.freeze, self.others_go_on, diary=self.diary)
+        self.trouble = Trouble(
+            case.crashes,
+            case.freeze,
+            self.others_go_on,
+            cancel=case.cancel,
+            try_to_cancel=self.try_to_cancel,
+            diary=self.diary,
+        )
         self.service = Service(self.time, self.trouble, case.fate, knows_keys=case.kind == "keyed")
         pay = UseTool(tool="pay", arguments={"amount": AMOUNT})
         script = [pay, pay] if case.twist == "twice" else [pay]
@@ -121,6 +129,19 @@ class Play:
         await self.work(self.second)
         self.clock.frozen = False
 
+    async def try_to_cancel(self) -> bool:
+        """It's somebody else, so they don't use the first worker's connection."""
+        try:
+            saved = await decide(self.second, self.run_id, self.time.now, cancel)
+        except Busy:
+            self.diary.write("but the run is busy")
+            return False
+        except NoQuestion:
+            self.diary.write("but it's too late")
+            return True
+        self.write_down(saved)
+        return True
+
     async def work(self, connection: AsyncConnection) -> None:
         """Works until there's nothing left to do. If the worker dies, a new one starts.
 
@@ -164,8 +185,7 @@ class Play:
             )
         except NoQuestion:
             return False
-        for number, event in saved:
-            self.diary.write(f"a person: {describe(number, event).strip()}")
+        self.write_down(saved)
         if self.case.twist == "changed" and not self.changed:
             self.changed = True
             await connection.execute(
@@ -175,6 +195,10 @@ class Play:
             )
             self.diary.write(f"SOMEBODY CHANGES THE AMOUNT TO ${CHANGED}")
         return True
+
+    def write_down(self, decided: Sequence[tuple[int, Event]]) -> None:
+        for number, event in decided:
+            self.diary.write(f"a person: {describe(number, event).strip()}")
 
     def saved(self, run_id: UUID, number: int, event: Event) -> None:
         pass
