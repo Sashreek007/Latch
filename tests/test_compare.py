@@ -162,6 +162,20 @@ def test_latch_sends_one_email_whatever_happened(lane: Lane, moment: Moment, ask
     assert len(killed) >= 2  # really with `kill -9`, so that no clean-up code runs
 
 
+@pytest.mark.parametrize(("engine", "library"), [("LangGraph", "langgraph"), ("DBOS", "dbos")])
+def test_the_others_are_built_well(lane: Lane, engine: str, library: str) -> None:
+    """Otherwise the table would blame them for our mistake.
+
+    With a key, or if the service is asked first, they don't do anything twice either.
+    """
+    pytest.importorskip(library)
+    tasks: list[Task] = ["refund", "parcel", "refund"]
+    for order, task in enumerate(tasks, start=2000):
+        scene = Scene(lane, "the reply got lost", task, order)
+        ENGINES[engine](scene)
+        assert scene.times() == 1, task
+
+
 def test_an_agent_that_stops_too_early_is_an_error(lane: Lane) -> None:
     """Otherwise we would wait for its crash forever."""
     scene = Scene(lane, "the reply got lost", "email", 2000)
