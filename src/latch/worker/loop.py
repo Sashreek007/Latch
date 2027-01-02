@@ -2,9 +2,9 @@
 
 import asyncio
 import random
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from contextlib import suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from functools import partial
 from uuid import UUID
@@ -23,6 +23,7 @@ from latch.core.events import (
     RunWaiting,
     TryFailed,
 )
+from latch.core.money import Money
 from latch.core.retry import pause
 from latch.core.settle import AskPerson, LookUp, SendAgain, WaitUntil, settle
 from latch.core.state import RunState, apply, fold
@@ -42,6 +43,7 @@ class Agent:
     name: str
     model: ScriptedModel
     tools: Sequence[Tool]
+    budgets: Mapping[str, Money] = field(default_factory=dict[str, Money])  # for each run
 
     def __post_init__(self) -> None:
         names = [tool.name for tool in self.tools]

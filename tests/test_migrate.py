@@ -102,7 +102,7 @@ def test_the_command(connection: AsyncConnection, monkeypatch: pytest.MonkeyPatc
     assert (
         first.output
         == "Ran 001_runs_and_events.sql\nRan 002_leases.sql\nRan 003_tickets.sql\n"
-        + "Ran 004_actions.sql\n"
+        + "Ran 004_actions.sql\nRan 005_budgets.sql\n"
     )
     assert second.output == "Nothing to do. The tables are up to date.\n"
 

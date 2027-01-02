@@ -8,7 +8,7 @@ from psycopg import AsyncConnection
 
 from latch.core.events import Event, RunStarted, from_json, to_json
 from latch.core.state import RunState, Status, apply, fold
-from latch.store import actions
+from latch.store import actions, budgets
 
 LEASE = timedelta(seconds=30)  # how long a worker borrows a run, if nobody says otherwise
 
@@ -18,13 +18,14 @@ class LostLease(Exception):
 
 
 async def start(connection: AsyncConnection, started: RunStarted, now: datetime) -> UUID:
-    """Saves a new run with its first event, and returns the run's id."""
+    """Saves a new run with its first event and its budgets, and returns the run's id."""
     run_id = uuid4()
     async with connection.transaction():
         await connection.execute(
             "INSERT INTO runs (id, agent, status, wake_at) VALUES (%s, %s, 'ready', %s)",
             [run_id, started.agent, now],
         )
+        await budgets.create(connection, run_id, started.budgets)
         await append(connection, run_id, 0, started, "ready")  # nobody has claimed it yet
     return run_id
 

@@ -23,10 +23,11 @@ from latch.core.events import (
     RunStopped,
     RunWaiting,
 )
+from latch.core.money import usd
 from latch.core.state import apply, fold
 from latch.store.clock import PostgresClock
 from latch.store.database import LOCAL
-from latch.store.runs import append, overview, start
+from latch.store.runs import append, history, overview, start
 from tests.helpers import LINES, TASK
 
 FINISHING = "Finishing this step first. Press Ctrl-C again to stop at once.\n"
@@ -67,6 +68,20 @@ def test_start_work_and_show() -> None:
 
     assert work(10) == [f"{run_id[:8]}  {line}" for line in LINES[1:]]
     assert latch("show", run_id).output.splitlines() == LINES
+
+
+async def test_a_new_run_gets_the_budgets_of_its_agent(
+    database: AsyncConnection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("LATCH_AGENTS", "examples.support.agent")
+    without = (await asyncio.to_thread(latch, "start", "support", TASK)).output.strip()
+    with_one = (await asyncio.to_thread(latch, "start", "refunds", TASK)).output.strip()
+
+    cursor = await database.execute("SELECT run_id, name, most FROM budgets")
+    assert await cursor.fetchall() == [(UUID(with_one), "refunds", 300_000_000)]
+    [started] = await history(database, UUID(with_one))
+    assert started == RunStarted(agent="refunds", task=TASK, budgets={"refunds": usd("300")})
+    assert await history(database, UUID(without)) == [RunStarted(agent="support", task=TASK)]
 
 
 def test_runs_lists_every_run() -> None:
@@ -352,10 +367,10 @@ def test_says_when_there_is_no_such_run() -> None:
 @pytest.mark.parametrize(
     "old",
     [
-        "DROP TABLE events, actions, runs",
+        "DROP TABLE holds, budgets, events, actions, runs",
         "DROP TABLE migrations",
         "ALTER TABLE runs DROP wake_at",
-        "DELETE FROM migrations WHERE name = '004_actions.sql'",
+        "DELETE FROM migrations WHERE name = '005_budgets.sql'",
     ],
     ids=["missing", "never migrated", "too old", "one file is new"],
 )

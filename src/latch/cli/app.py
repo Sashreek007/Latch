@@ -79,12 +79,13 @@ def start_a_run(agent: str, task: str) -> None:
 
     async def command() -> None:
         try:
-            find_agent(agent)
+            budgets = dict(find_agent(agent).budgets)
         except LookupError as error:
             fail(str(error))
         async with await connect() as connection:
             now = await PostgresClock(connection).now()
-            typer.echo(await start(connection, RunStarted(agent=agent, task=task), now))
+            started = RunStarted(agent=agent, task=task, budgets=budgets)
+            typer.echo(await start(connection, started, now))
 
     run(command())
 
