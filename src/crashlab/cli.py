@@ -34,7 +34,7 @@ def run(
         bool, typer.Option("--quick", help="Leave out the cases with two crashes.")
     ] = False,
     bug: Annotated[
-        Literal["B1", "B2", "B3", "B4", "B5", "B6", "B7", "B8"] | None,
+        Literal["B1", "B2", "B3", "B4", "B5", "B6", "B7", "B8", "B9"] | None,
         typer.Option(help="Plant this bug in Latch first. Then promises have to break."),
     ] = None,
 ) -> None:
@@ -54,7 +54,7 @@ def run(
 
 @app.command("bugs")
 def try_all_bugs() -> None:
-    """Plant each of the eight bugs, and see if the lab notices it."""
+    """Plant each bug, one after the other, and see if the lab notices it."""
     missed: list[str] = []
     with typer.progressbar(length=len(BUGS) * len(list(calm_cases())), label="Crashing") as bar:
         found = play_all(KINDS, True, lambda: bar.update(1), list(BUGS))
@@ -68,7 +68,7 @@ def try_all_bugs() -> None:
     if missed:
         typer.echo(f"\nNot noticed: {', '.join(missed)}")
         raise typer.Exit(1)
-    typer.echo("\nAll eight bugs are noticed.")
+    typer.echo(f"\nAll {len(BUGS)} bugs are noticed.")
 
 
 def tell(name: str, bug: str | None) -> None:
@@ -100,8 +100,8 @@ def is_wrong(result: Result) -> bool:
 
 
 def table(results: Sequence[Result], bug: str | None = None) -> Iterator[str]:
-    line = "{:8}{:10}{:>8}{:>8}{:>6}{:>8}{:>14}{:>8}{:>6}"
-    yield line.format("", "", "cases", "kept", "gap", "broken", "paid: never", "once", "more")
+    line = "{:8}{:10}{:>8}{:>8}{:>6}{:>8}{:>14}{:>8}{:>7}"
+    yield line.format("", "", "cases", "kept", "gap", "broken", "paid: never", "once", "twice")
     rows: dict[tuple[str, str], list[Result]] = {}
     for result in results:
         rows.setdefault((result.case.kind, result.case.twist), []).append(result)

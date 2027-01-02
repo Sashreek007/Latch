@@ -163,6 +163,59 @@ async def test_a_person_says_yes(workers: tuple[AsyncConnection, ...], kind: Kin
     ]
 
 
+@pytest.mark.parametrize("kind", ["keyed", "lookup", "blind"])
+async def test_the_first_request_gets_a_clear_no(
+    workers: tuple[AsyncConnection, ...], kind: Kind
+) -> None:
+    endings: list[tuple[Fate, str, str]] = [
+        ("refused", "refused", "No"),
+        ("not-sent", "did_not_happen", "No connection"),
+    ]
+    for fate, outcome, result in endings:
+        story = await play(Case(kind, fate), workers)
+        [pay] = [e for e in story.events if isinstance(e, ActionSettled) and e.action_id == "a2"]
+        assert (pay.outcome, pay.result) == (outcome, result)
+        assert story.record == []
+        assert broken(story) == {}
+
+
+@pytest.mark.parametrize("keeps_a_no", [True, False])
+async def test_a_service_has_to_keep_its_no(
+    workers: tuple[AsyncConnection, ...], keeps_a_no: bool
+) -> None:
+    """A worker freezes before it sends. Another one sends, and gets a no. Then the first wakes up.
+
+    If the service has forgotten its no, it pays. Latch can't prevent that, so its contract for
+    keyed tools says that the service has to keep it.
+    """
+    calm = Case("keyed", "refused")
+    frozen = place(await play(calm, workers), "before sending")
+    last = Play(replace(calm, freeze=frozen), *workers)
+    last.service.keeps_a_no = keeps_a_no
+    story = await last.play()
+    assert len(story.record) == (not keeps_a_no)
+    assert broken(story).keys() == (set() if keeps_a_no else {"2, no silent losses"})
+
+
+@pytest.mark.parametrize("kind", ["local", "keyed", "lookup", "blind"])
+async def test_the_model_can_pay_twice(workers: tuple[AsyncConnection, ...], kind: Kind) -> None:
+    fates: list[Fate] = ["ok"] if kind == "local" else ["ok", "reply-lost", "request-lost"]
+    for fate in fates:
+        story = await play(Case(kind, fate, "twice"), workers)
+        assert len(story.record) == (1 if (kind, fate) == ("blind", "request-lost") else 2)
+        assert broken(story) == {}
+
+
+async def test_a_person_looks_for_the_second_payment(workers: tuple[AsyncConnection, ...]) -> None:
+    """The first one is in the service's record, but that says nothing about the second one."""
+    calm = Case("blind", twist="twice")
+    second = place(await play(calm, workers), "before sending", time=2)
+    story = await play(replace(calm, crashes=(second,)), workers)
+    assert len(story.record) == 1
+    assert PersonDecided(decision="did_not_happen", action_id="a4") in story.events
+    assert broken(story) == {}
+
+
 async def test_a_crash_can_use_up_the_money(workers: tuple[AsyncConnection, ...]) -> None:
     asked = place(await play(Case("keyed", twist="tight"), workers), "before saving action_settled")
     story = await play(Case("keyed", twist="tight", crashes=(asked,)), workers)

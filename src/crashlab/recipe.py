@@ -9,7 +9,14 @@ from pydantic import TypeAdapter
 from latch.core.settle import Kind
 
 # What happens to the first request. All later ones go through.
-Fate = Literal["ok", "request-lost", "reply-lost", "late"]
+Fate = Literal[
+    "ok",
+    "request-lost",
+    "reply-lost",
+    "late",
+    "refused",  # the service says no
+    "not-sent",  # the tool knows for certain that nothing has left this computer
+]
 
 # What else is special.
 Twist = Literal[
@@ -17,6 +24,7 @@ Twist = Literal[
     "asks",  # a person has to say yes to the payment
     "changed",  # and after the yes, somebody changes the amount
     "tight",  # there's only money for two questions to the model and for one payment
+    "twice",  # the model wants to pay two times, the same amount
 ]
 
 KINDS: tuple[Kind, ...] = get_args(Kind)

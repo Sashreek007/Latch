@@ -1,4 +1,4 @@
-# Every night: all cases, also those with two crashes, and the eight planted bugs.
+# Every night: all cases, also those with two crashes, and all planted bugs.
 name: Nightly crash lab
 
 on:

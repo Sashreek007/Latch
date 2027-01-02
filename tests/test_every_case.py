@@ -44,7 +44,7 @@ def test_other_names_are_wrong(name: str) -> None:
 
 
 def test_every_combination_that_is_possible() -> None:
-    assert len(set(CALM)) == len(CALM) == 60
+    assert len(set(CALM)) == len(CALM) == 113
     missing = {(k, f, t) for k in KINDS for f in FATES for t in TWISTS}
     missing -= {(case.kind, case.fate, case.twist) for case in CALM}
     assert missing == {
@@ -132,7 +132,7 @@ def test_the_table() -> None:
     assert lines[5] == "\nLeft out:"
     assert [line.split(",")[0] for line in lines[6:9]] == ["  local", "  read", "  two crashes"]
     assert words([*lines[:5], *lines[9:]]) == [
-        ["cases", "kept", "gap", "broken", "paid:", "never", "once", "more"],
+        ["cases", "kept", "gap", "broken", "paid:", "never", "once", "twice"],
         ["read", "plain", "1", "1", "0", "0", "1", "0", "0"],
         ["lookup", "plain", "3", "1", "1", "1", "0", "1", "2"],
         ["lookup", "tight", "1,200", "1,200", "0", "0", "0", "1,200", "0"],
@@ -183,10 +183,11 @@ def test_all_cases_of_one_kind() -> None:
     assert outcome.exit_code == 0, outcome.output
     rows = {tuple(row[:2]): row[2:] for row in words(outcome.output.splitlines()) if len(row) == 9}
     assert list(rows) == [("local", twist) for twist in TWISTS]
-    for (_, twist), [cases, kept, gap, broken, never, once, more] in rows.items():
+    for (_, twist), [cases, kept, gap, broken, never, once, twice] in rows.items():
         assert int(cases) > 50
-        assert (kept, gap, broken, more) == (cases, "0", "0", "0")
-        assert (never, once) == ((cases, "0") if twist == "changed" else ("0", cases))
+        assert (kept, gap, broken) == (cases, "0", "0")
+        paid = {"changed": (cases, "0", "0"), "twice": ("0", "0", cases)}
+        assert (never, once, twice) == paid.get(twist, ("0", cases, "0"))
 
 
 def test_tells_one_story() -> None:

@@ -14,7 +14,7 @@ from crashlab.recipe import Case
 from crashlab.services import BilledModel, Payment, Service, tool_of_kind
 from crashlab.trouble import Trouble, WorkerDied, around_the_worker
 from latch.cli.app import describe
-from latch.core.events import MODEL, Event
+from latch.core.events import MODEL, ActionPlanned, ActionSettled, Event
 from latch.core.money import NOTHING, Money, usd
 from latch.core.person import NoQuestion, answer, approve, can_answer, go_on, refuse
 from latch.core.state import RunState
@@ -71,7 +71,9 @@ class Play:
         self.diary = Diary(self.time)
         self.trouble = Trouble(case.crashes, case.freeze, self.others_go_on, diary=self.diary)
         self.service = Service(self.time, self.trouble, case.fate, knows_keys=case.kind == "keyed")
-        script = [UseTool(tool="pay", arguments={"amount": AMOUNT}), Answer(text="Done")]
+        pay = UseTool(tool="pay", arguments={"amount": AMOUNT})
+        script = [pay, pay] if case.twist == "twice" else [pay]
+        script = [*script, Answer(text="Done")]
         self.model = BilledModel(ScriptedModel(script, most=QUESTION))
         asks = case.twist in ("asks", "changed")
         self.tool = tool_of_kind(case.kind, self.service, ask_above=NOTHING if asks else None)
@@ -153,7 +155,9 @@ class Play:
     async def ask_a_person(self, connection: AsyncConnection) -> bool:
         """Somebody helps the run, if they can."""
         self.time.pass_by(60)  # nobody answers at once. So a late request has arrived by now.
-        paid = bool(await self.record(connection))
+        # Is there a payment that Latch's log doesn't know yet?
+        known = payments_in_the_log(await history(connection, self.run_id)).count("happened")
+        paid = len(await self.record(connection)) > known
         try:
             saved = await decide(
                 connection, self.run_id, self.time.now, lambda state: help_out(state, paid)
@@ -177,6 +181,16 @@ class Play:
 
     def failed(self, run_id: UUID, error: Exception) -> None:
         self.errors.append(error)
+
+
+def payments_in_the_log(events: Sequence[Event]) -> list[str]:
+    """How each payment ended that the model asked for: "happened", or "open" if it hasn't ended."""
+    ends = {event.action_id: event.outcome for event in events if isinstance(event, ActionSettled)}
+    return [
+        ends.get(event.action_id, "open")
+        for event in events
+        if isinstance(event, ActionPlanned) and event.tool == "pay"
+    ]
 
 
 def help_out(state: RunState, paid: bool) -> list[Event]:
