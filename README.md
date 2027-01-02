@@ -19,6 +19,14 @@ uv run latch work          # press Ctrl-C halfway, then type it again
 
 Before Latch uses a tool, it saves that it's about to. So if a worker dies in the middle, the next one knows that the tool may have been used. A tool that only reads is simply used again. Any other tool could do harm the second time, so Latch doesn't use it again, and the run has to wait.
 
+A tool that writes to your own tables never has that problem, if they're in the database that Latch uses. Then its change and Latch's event are saved together, or not at all. The second example does that. It needs the shop's own table, so create it once:
+
+```bash
+docker compose exec -T postgres psql -U latch < examples/support/tables.sql
+uv run latch start notes "The handle of order 1042 is broken"
+uv run latch work
+```
+
 If a run has an error, for example in a tool, the worker prints it and goes on with the other runs. It tries that run again after a minute. If Postgres goes away, the worker tries to connect again every second, and carries on when it's back.
 
 A run that isn't finished after 50 steps is probably going in circles, so Latch stops it. `latch runs` lists it as stopped, and `latch show` says why.

@@ -3,10 +3,14 @@
 import asyncio
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from uuid import UUID
 
 from psycopg import AsyncConnection
 
+from latch.core.events import Event
 from latch.store.database import LOCAL
+from latch.store.runs import LEASE
+from latch.worker.loop import Agent, take_a_turn
 
 NOON = datetime(2030, 1, 1, 12, tzinfo=UTC)
 
@@ -56,3 +60,20 @@ class PretendClock:
 async def another(database: AsyncConnection) -> AsyncConnection:
     """One more connection to the same database, like another worker has."""
     return await AsyncConnection.connect(LOCAL, dbname=database.info.dbname, autocommit=True)
+
+
+def ignore(run_id: UUID, number: int, event: Event) -> None:
+    pass
+
+
+def stop(run_id: UUID, error: Exception) -> None:
+    """Most tests don't expect an error, so they have to see it."""
+    raise error
+
+
+async def finish(
+    database: AsyncConnection, clock: PretendClock, agent: Agent, lease: timedelta = LEASE
+) -> None:
+    """Works until there's nothing left to claim."""
+    while await take_a_turn(database, clock, lease, lambda name: agent, ignore, stop):
+        pass

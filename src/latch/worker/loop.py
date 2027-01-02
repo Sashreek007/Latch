@@ -20,12 +20,12 @@ from latch.core.events import (
     RunFinished,
     RunStopped,
 )
-from latch.core.state import Status, apply, fold
+from latch.core.state import RunState, apply, fold
 from latch.core.steps import MODEL, Do, Doubt, Finish, Plan, Stop, next_step
 from latch.models.scripted import ScriptedModel
 from latch.store.clock import Clock
-from latch.store.runs import LostLease, append, claim, history, put_back, renew
-from latch.tools.tool import Kind, Tool, WrongRequest, find
+from latch.store.runs import LostLease, append, claim, history, lock, put_back, renew
+from latch.tools.tool import Tool, WrongRequest, find
 
 LOOK_AGAIN = 1  # seconds, when there was nothing to claim
 TRY_AGAIN = timedelta(minutes=1)  # when a run had an error
@@ -42,6 +42,25 @@ class Agent:
         for name in names:
             if names.count(name) > 1:
                 raise ValueError(f"The agent {self.name!r} has two tools called {name!r}")
+
+
+@dataclass(frozen=True)
+class Turn:
+    """One worker's turn with one run. Without the right ticket it can't save anything."""
+
+    connection: AsyncConnection
+    run_id: UUID
+    ticket: int
+    saved: Callable[[UUID, int, Event], None]
+
+    async def save(self, state: RunState, event: Event) -> None:
+        """Saves what happened next in a run that was in this state."""
+        self.saved(self.run_id, await self.append(state, event), event)
+
+    async def append(self, state: RunState, event: Event) -> int:
+        """The same, but in a transaction, where it isn't certain yet. So it tells nobody."""
+        status = apply(state, event).status
+        return await append(self.connection, self.run_id, self.ticket, event, status)
 
 
 async def work(
@@ -86,10 +105,11 @@ async def take_a_turn(
         return False
 
     run_id, agent_name, ticket = claimed
+    turn = Turn(connection, run_id, ticket, saved)
     try:
         async with asyncio.TaskGroup() as tasks:
             heartbeat = tasks.create_task(keep_lease(connection, clock, lease, run_id, ticket))
-            await step(connection, find_agent(agent_name), run_id, ticket, saved)
+            await step(turn, find_agent(agent_name))
             heartbeat.cancel()
     except ExceptionGroup as group:
         error = group.exceptions[0]  # a TaskGroup wraps every error, so take it out again
@@ -119,81 +139,91 @@ async def keep_lease(
         await renew(connection, run_id, ticket, await clock.now(), lease)
 
 
-async def step(
-    connection: AsyncConnection,
-    agent: Agent,
-    run_id: UUID,
-    ticket: int,
-    saved: Callable[[UUID, int, Event], None],
-) -> None:
+async def step(turn: Turn, agent: Agent) -> None:
     """Does the next step and saves it. Does nothing if the run is over."""
-    events = await history(connection, run_id)
+    events = await history(turn.connection, turn.run_id)
     state = fold(events)
 
     match next_step(state):
         case Plan(tool, arguments):
-            event = ActionPlanned(action_id=f"a{state.steps + 1}", tool=tool, arguments=arguments)
+            action_id = f"a{state.steps + 1}"
+            plan = ActionPlanned(action_id=action_id, tool=tool, arguments=arguments)
+            await turn.save(state, plan)
         case Doubt(action_id):
             reason = "It was sent, but no result was saved"
-            event = ActionUnsure(action_id=action_id, reason=reason)
-        case Do(ActionPlanned(action_id=action_id, tool=name) as action, unsure):
-            try:
-                kind, send = prepare(agent, action, events)
-            except WrongRequest as problem:
-                if unsure:  # somebody changed the tool after it was sent
-                    raise
-                outcome, result = "refused", str(problem)
-            else:
-                if unsure and kind != "read":
-                    raise StillUnsure(f"Nobody knows if {name} happened, so it isn't sent again")
-                # Write it down first, so that a crash leaves a trace.
-                sending = ActionSent(action_id=action_id)
-                await save(connection, run_id, ticket, sending, state.status, saved)
-                try:
-                    outcome, result = "happened", str(await send())
-                except DidNotHappen as no:
-                    outcome, result = "did_not_happen", str(no)
-                except Refused as no:
-                    outcome, result = "refused", str(no)
-                except Exception as error:  # a timeout, for example, so it may have happened
-                    doubt = ActionUnsure(action_id=action_id, reason=repr(error))
-                    await save(connection, run_id, ticket, doubt, state.status, saved)
-                    raise
-            # After a clear no, the model decides what to do next.
-            event = ActionSettled(action_id=action_id, outcome=outcome, result=result)
+            await turn.save(state, ActionUnsure(action_id=action_id, reason=reason))
+        case Do(action, unsure):
+            await do(turn, agent, events, state, action, unsure)
         case Finish(answer):
-            event = RunFinished(answer=answer)
+            await turn.save(state, RunFinished(answer=answer))
         case Stop(reason):
-            event = RunStopped(reason=reason)
+            await turn.save(state, RunStopped(reason=reason))
         case None:
-            return
-
-    await save(connection, run_id, ticket, event, apply(state, event).status, saved)
+            pass
 
 
-async def save(
-    connection: AsyncConnection,
-    run_id: UUID,
-    ticket: int,
-    event: Event,
-    status: Status,
-    saved: Callable[[UUID, int, Event], None],
+async def do(
+    turn: Turn,
+    agent: Agent,
+    events: Sequence[Event],
+    state: RunState,
+    action: ActionPlanned,
+    unsure: bool,
 ) -> None:
-    number = await append(connection, run_id, ticket, event, status)
-    saved(run_id, number, event)
+    """Checks the action, does it in the way that fits its kind, and saves how it ended."""
+    action_id = action.action_id
+    try:
+        if action.tool == MODEL:  # asking it twice costs a bit, but does no harm
+            kind, call = "read", partial(ask, agent.model, events)
+        else:
+            tool = find(agent.tools, action.tool)
+            kind, call = tool.kind, partial(tool, **tool.check(action.arguments))
+    except WrongRequest as problem:
+        if unsure:  # somebody changed the tool after it was sent
+            raise
+        refused = ActionSettled(action_id=action_id, outcome="refused", result=str(problem))
+        return await turn.save(state, refused)
+
+    if unsure and kind != "read":
+        raise StillUnsure(f"Nobody knows if {action.tool} happened, so it isn't sent again")
+
+    try:
+        if kind == "local":
+            await do_here(turn, state, action_id, partial(call, turn.connection))
+        else:
+            await do_outside(turn, state, action_id, call)
+    except (DidNotHappen, Refused) as no:  # the model decides what to do next
+        outcome = "refused" if isinstance(no, Refused) else "did_not_happen"
+        await turn.save(state, ActionSettled(action_id=action_id, outcome=outcome, result=str(no)))
 
 
-def prepare(
-    agent: Agent, action: ActionPlanned, events: Sequence[Event]
-) -> tuple[Kind, Callable[[], Awaitable[str]]]:
-    """Checks the action. Returns its kind, and what has to be called to do it.
+async def do_here(
+    turn: Turn, state: RunState, action_id: str, call: Callable[[], Awaitable[str]]
+) -> None:
+    """What the tool writes is saved together with the event, or not at all. So it's never unsure.
 
-    Raises a WrongRequest if the agent has no such tool, or the arguments don't fit.
+    The run stays locked until then, because Postgres only shows a new lease after a transaction.
     """
-    if action.tool == MODEL:  # asking it twice costs a bit, but does no harm
-        return "read", partial(ask, agent.model, events)
-    tool = find(agent.tools, action.tool)
-    return tool.kind, partial(tool, **tool.check(action.arguments))
+    async with turn.connection.transaction():
+        await lock(turn.connection, turn.run_id, turn.ticket)
+        event = ActionSettled(action_id=action_id, outcome="happened", result=str(await call()))
+        number = await turn.append(state, event)
+    turn.saved(turn.run_id, number, event)
+
+
+async def do_outside(
+    turn: Turn, state: RunState, action_id: str, call: Callable[[], Awaitable[str]]
+) -> None:
+    """Writes it down first, so that a crash leaves a trace."""
+    await turn.save(state, ActionSent(action_id=action_id))
+    try:
+        result = str(await call())
+    except (DidNotHappen, Refused):
+        raise
+    except Exception as error:  # a timeout, for example, so it may have happened
+        await turn.save(state, ActionUnsure(action_id=action_id, reason=repr(error)))
+        raise
+    await turn.save(state, ActionSettled(action_id=action_id, outcome="happened", result=result))
 
 
 async def ask(model: ScriptedModel, events: Sequence[Event]) -> str:

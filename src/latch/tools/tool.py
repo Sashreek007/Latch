@@ -6,6 +6,7 @@ from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from typing import Any, Literal, get_args
 
+from psycopg import AsyncConnection
 from pydantic import BaseModel, ValidationError, create_model
 
 from latch.core.events import Arguments
@@ -14,7 +15,7 @@ from latch.core.steps import MODEL
 # If Latch sent something and got no reply, how can it find out what happened?
 Kind = Literal[
     "read",  # it only looks, so Latch can simply do it again
-    "local",  # it writes to your own database, in the same transaction as the event
+    "local",  # it writes to the database that Latch uses too, so both are saved together
     "keyed",  # the service recognizes a repeat by its key
     "lookup",  # the service can be asked, with the lookup function
     "blind",  # only a person can find out
@@ -30,7 +31,7 @@ class Tool:
     name: str
     kind: Kind
     description: str  # the model reads this to choose a tool
-    arguments: type[BaseModel]  # one field for each argument of the function
+    arguments: type[BaseModel]  # one field for each argument that the model chooses
     function: Callable[..., Awaitable[str]]
     lookup: Callable[..., Awaitable[object]] | None
 
@@ -67,6 +68,9 @@ def tool(
     """Write `@tool(kind="read")` above a function to turn it into a tool.
 
     The kind "lookup" also needs a lookup function, which asks the service if it happened.
+
+    The first argument of a "local" tool is the connection to the database. Latch has already
+    started a transaction on it, and ends it. If the tool raises an error, everything is undone.
     """
 
     def label(function: Callable[..., Awaitable[str]]) -> Tool:
@@ -79,17 +83,24 @@ def tool(
             raise ValueError(f"{name} needs a function that asks if it happened: lookup=...")
         if kind != "lookup" and lookup is not None:
             raise ValueError(f"{name} has a lookup function, but its kind is {kind!r}")
-        return Tool(
-            name, kind, inspect.getdoc(function) or "", read_arguments(function), function, lookup
-        )
+        description = inspect.getdoc(function) or ""
+        return Tool(name, kind, description, read_arguments(function, kind), function, lookup)
 
     return label
 
 
-def read_arguments(function: Callable[..., Awaitable[str]]) -> type[BaseModel]:
-    """Makes a Pydantic model with one field for each argument of the function."""
+def read_arguments(function: Callable[..., Awaitable[str]], kind: Kind) -> type[BaseModel]:
+    """Makes a Pydantic model with one field for each argument that the model chooses."""
+    arguments = list(inspect.signature(function, eval_str=True).parameters.values())
+    if kind == "local":  # the connection comes from Latch, so the model never hears about it
+        if not arguments or arguments[0].annotation is not AsyncConnection:
+            raise ValueError(
+                f"{function.__name__} is 'local', so it needs an AsyncConnection first"
+            )
+        del arguments[0]
+
     fields: dict[str, Any] = {}
-    for argument in inspect.signature(function, eval_str=True).parameters.values():
+    for argument in arguments:
         by_name = argument.kind in (argument.POSITIONAL_OR_KEYWORD, argument.KEYWORD_ONLY)
         if not by_name or argument.annotation is argument.empty:
             raise ValueError(f"{function.__name__} needs a name and a type for {argument.name}")
