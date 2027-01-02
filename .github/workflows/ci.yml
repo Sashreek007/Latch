@@ -66,6 +66,8 @@ jobs:
         run: uv sync --locked --group compare
       - name: Start Postgres
         run: docker compose up --wait
+      - name: The demo from the README
+        run: scripts/demo.sh
       - name: Is each version built well?
         run: uv run --group compare pytest tests/test_compare.py
       - name: The same crash for every version, twice
