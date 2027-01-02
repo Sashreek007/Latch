@@ -14,6 +14,8 @@ from latch.core.events import (
     RunFinished,
     RunStarted,
     RunStopped,
+    RunWaiting,
+    TryFailed,
 )
 
 
@@ -32,7 +34,7 @@ async def update(connection: AsyncConnection, run_id: UUID, event: Event) -> Non
             await move(connection, run_id, action_id, "settled")
         case ActionUnsure(action_id=action_id):
             await move(connection, run_id, action_id, "unsure")
-        case RunStarted() | RunFinished() | RunStopped():
+        case RunStarted() | TryFailed() | RunWaiting() | RunFinished() | RunStopped():
             pass
 
 

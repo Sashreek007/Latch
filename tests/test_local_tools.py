@@ -7,7 +7,6 @@ from uuid import UUID
 
 import pytest
 from psycopg import AsyncConnection
-from psycopg.errors import UniqueViolation
 from psycopg.pq import TransactionStatus
 
 from latch.core.actions import DidNotHappen, Refused
@@ -20,6 +19,8 @@ from latch.core.events import (
     Outcome,
     RunFinished,
     RunStarted,
+    RunWaiting,
+    TryFailed,
     to_json,
 )
 from latch.core.state import Status
@@ -133,30 +134,30 @@ async def test_after_an_error_it_is_simply_done_again(shop: AsyncConnection) -> 
     await shop.execute("ALTER TABLE notes ADD UNIQUE (text)")
     clock = PretendClock()
     run_id = await start(shop, STARTED, NOON)
-    failures: list[type[Exception]] = []
+    used: list[str] = []
 
     async def breaks_twice(connection: AsyncConnection, text: str) -> str:
+        used.append(text)
         await add_note(connection, text)
-        if not failures:
+        if len(used) == 1:
             raise TimeoutError
-        if len(failures) == 1:
+        if len(used) == 2:
             await add_note(connection, text)  # Postgres refuses this one
         return "Noted"
 
-    def failed(run_id: UUID, error: Exception) -> None:
-        failures.append(type(error))
-
     agent = new_agent(breaks_twice)
-    for expected in ([TimeoutError], [TimeoutError, UniqueViolation]):
-        while await take_a_turn(shop, clock, LEASE, lambda name: agent, ignore, failed):
-            pass
-        assert failures == expected
-        assert await history(shop, run_id) == WHOLE_RUN[:5]  # it isn't unsure, only planned
+    for expected in (["TimeoutError()"], ["TimeoutError()", "UniqueViolation("]):
+        await finish(shop, clock, agent)
+        events = await history(shop, run_id)
+        assert events[:5] == WHOLE_RUN[:5]  # it isn't unsure, only planned
+        problems = [event.reason for event in events[5:] if isinstance(event, TryFailed)]
+        assert len(problems) == len(events[5:]) == len(expected)
+        assert problems[-1].startswith(expected[-1])
         assert await notes(shop) == []
         clock.advance(60)
 
     await finish(shop, clock, agent)
-    assert await history(shop, run_id) == WHOLE_RUN
+    assert (await history(shop, run_id))[7:] == WHOLE_RUN[5:]
     assert await notes(shop) == ["The handle is broken"]
 
 
@@ -215,19 +216,11 @@ async def test_a_tool_that_became_local_later_stays_unsure(
         sent.append(ActionUnsure(action_id="a2", reason="TimeoutError()"))
     for event in sent:
         await append(shop, run_id, 0, event, "ready")
-    failures: list[str] = []
 
-    while await take_a_turn(
-        shop,
-        PretendClock(),
-        LEASE,
-        lambda name: new_agent(),
-        ignore,
-        lambda _, error: failures.append(type(error).__name__),
-    ):
-        pass
+    await finish(shop, PretendClock(), new_agent())
 
-    assert failures == ["StillUnsure"]
+    last = (await history(shop, run_id))[-1]
+    assert last == RunWaiting(reason="Nobody knows if add_note happened")
     assert await notes(shop) == []
 
 

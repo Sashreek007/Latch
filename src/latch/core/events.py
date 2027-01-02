@@ -4,6 +4,7 @@ An event says what already happened, so it never changes. A run's list of events
 """
 
 import re
+from datetime import datetime
 from typing import Annotated, Literal
 
 from pydantic import AfterValidator, BaseModel, Field, JsonValue, TypeAdapter
@@ -55,6 +56,7 @@ class ActionSent(BaseModel, frozen=True, extra="forbid"):
 
     type: Literal["action_sent"] = "action_sent"
     action_id: str
+    key_until: datetime | None = None  # the service may have forgotten the key after this
 
 
 class ActionSettled(BaseModel, frozen=True, extra="forbid"):
@@ -71,6 +73,20 @@ class ActionUnsure(BaseModel, frozen=True, extra="forbid"):
 
     type: Literal["action_unsure"] = "action_unsure"
     action_id: str
+    reason: Text
+
+
+class TryFailed(BaseModel, frozen=True, extra="forbid"):
+    """A step ended with an error, but nothing was sent. So it can simply be done again."""
+
+    type: Literal["try_failed"] = "try_failed"
+    reason: Text
+
+
+class RunWaiting(BaseModel, frozen=True, extra="forbid"):
+    """Latch can't go on by itself. Nobody works on the run until a person has helped."""
+
+    type: Literal["run_waiting"] = "run_waiting"
     reason: Text
 
 
@@ -93,6 +109,8 @@ Event = (
     | ActionSent
     | ActionSettled
     | ActionUnsure
+    | TryFailed
+    | RunWaiting
     | RunFinished
     | RunStopped
 )

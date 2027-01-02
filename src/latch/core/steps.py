@@ -6,6 +6,7 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, Field, TypeAdapter
 
 from latch.core.events import ActionPlanned, Arguments, Text
+from latch.core.retry import MAX_TRIES
 from latch.core.state import RunState
 
 # Asking the model is an action like any other. This is the name of its tool.
@@ -58,6 +59,13 @@ class Doubt:
 
 
 @dataclass(frozen=True)
+class Wait:
+    """Save that a person has to help."""
+
+    reason: str
+
+
+@dataclass(frozen=True)
 class Finish:
     answer: str
 
@@ -67,10 +75,12 @@ class Stop:
     reason: str
 
 
-def next_step(state: RunState) -> Plan | Do | Doubt | Finish | Stop | None:
+def next_step(state: RunState) -> Plan | Do | Doubt | Wait | Finish | Stop | None:
     """None means that there's nothing left to do."""
     if state.status != "ready":
         return None
+    if state.failed_tries >= MAX_TRIES:
+        return Wait(f"It failed {MAX_TRIES} times. The last time: {state.last_problem}")
     if state.open_action is not None:
         if state.action_status == "sent":  # by a worker that never saved a result
             return Doubt(state.open_action.action_id)

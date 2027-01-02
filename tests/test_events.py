@@ -1,4 +1,5 @@
 import json
+from datetime import UTC, datetime
 
 import pytest
 from pydantic import ValidationError
@@ -12,6 +13,8 @@ from latch.core.events import (
     RunFinished,
     RunStarted,
     RunStopped,
+    RunWaiting,
+    TryFailed,
     from_json,
     to_json,
 )
@@ -22,8 +25,11 @@ EVENTS = [
     ActionPlanned(action_id="a1", tool="look_up_order", arguments={"order": 1042}),
     ActionPlanned(action_id="a2", tool="odd", arguments={"a": [1.5, None, {"b": True}]}),
     ActionSent(action_id="a1"),
+    ActionSent(action_id="a1", key_until=datetime(2030, 1, 1, 12, 30, 0, 5, tzinfo=UTC)),
     ActionSettled(action_id="a1", outcome="happened", result='He said "thanks" 💙\n'),
     ActionUnsure(action_id="a1", reason="TimeoutError()"),
+    TryFailed(reason="ValueError()"),
+    RunWaiting(reason="It failed 5 times"),
     RunFinished(answer=""),
     RunStopped(reason="It wasn't finished"),
 ]
@@ -36,7 +42,7 @@ def test_comes_back_from_json_the_same(event: Event) -> None:
 
 @pytest.mark.parametrize("event", EVENTS)
 def test_refuses_an_extra_field(event: Event) -> None:
-    text = json.dumps({**event.model_dump(), "mood": "good"})
+    text = json.dumps({**json.loads(to_json(event)), "mood": "good"})
 
     with pytest.raises(ValidationError):
         from_json(text)
@@ -71,6 +77,10 @@ def test_odd_characters_are_replaced_in_arguments_too(odd: str) -> None:
     assert planned.arguments == {good: [1, good, {good: [good]}]}
     assert from_json(to_json(planned)) == planned
     assert ActionUnsure(action_id="a1", reason=bad).reason == good
+
+
+def test_an_old_event_still_works() -> None:
+    assert from_json('{"type": "action_sent", "action_id": "a1"}') == ActionSent(action_id="a1")
 
 
 def test_cannot_be_changed() -> None:
