@@ -1,12 +1,12 @@
 """What to do next in a run. It only says so. The worker does it."""
 
-from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, Field, JsonValue, TypeAdapter
+from pydantic import BaseModel, Field, TypeAdapter
 
-from latch.core.events import ActionPlanned, Text
+from latch.core.events import ActionPlanned, Arguments, Text
+from latch.core.retry import MAX_TRIES
 from latch.core.state import RunState
 
 # Asking the model is an action like any other. This is the name of its tool.
@@ -19,8 +19,8 @@ class UseTool(BaseModel, frozen=True, extra="forbid", allow_inf_nan=False):
     """The model wants us to use a tool."""
 
     type: Literal["use_tool"] = "use_tool"
-    tool: str
-    arguments: Mapping[str, JsonValue]
+    tool: Text
+    arguments: Arguments
 
 
 class Answer(BaseModel, frozen=True, extra="forbid"):
@@ -40,7 +40,7 @@ class Plan:
     """Save that this is the next action. Don't do it yet."""
 
     tool: str
-    arguments: Mapping[str, JsonValue]
+    arguments: Arguments
 
 
 @dataclass(frozen=True)
@@ -48,6 +48,21 @@ class Do:
     """Do the action that was planned."""
 
     action: ActionPlanned
+    unsure: bool  # an earlier try may have happened
+
+
+@dataclass(frozen=True)
+class Doubt:
+    """Save that nobody knows how this action ended."""
+
+    action_id: str
+
+
+@dataclass(frozen=True)
+class Wait:
+    """Save that a person has to help."""
+
+    reason: str
 
 
 @dataclass(frozen=True)
@@ -60,20 +75,25 @@ class Stop:
     reason: str
 
 
-def next_step(state: RunState) -> Plan | Do | Finish | Stop | None:
+def next_step(state: RunState) -> Plan | Do | Doubt | Wait | Finish | Stop | None:
     """None means that there's nothing left to do."""
     if state.status != "ready":
         return None
+    if state.failed_tries >= MAX_TRIES:
+        return Wait(f"It failed {MAX_TRIES} times. The last time: {state.last_problem}")
     if state.open_action is not None:
-        return Do(state.open_action)
+        if state.action_status == "sent":  # by a worker that never saved a result
+            return Doubt(state.open_action.action_id)
+        return Do(state.open_action, unsure=state.action_status == "unsure")
 
     plan = Plan(MODEL, {})
-    if state.last_tool == MODEL and state.last_result is not None:
+    answered = state.last_tool == MODEL and state.last_outcome == "happened"
+    if answered and state.last_result is not None:
         reply = _reader.validate_json(state.last_result)
         if isinstance(reply, Answer):
             return Finish(reply.text)
         plan = Plan(reply.tool, reply.arguments)
 
-    if state.steps >= MAX_STEPS:
-        return Stop(f"It wasn't finished after {MAX_STEPS} steps")
+    if state.steps - state.steps_before >= MAX_STEPS:
+        return Stop(f"It wasn't finished after {state.steps} steps")
     return plan

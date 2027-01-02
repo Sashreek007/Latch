@@ -4,14 +4,30 @@ import pytest
 
 from latch.core.events import (
     ActionPlanned,
+    ActionSent,
     ActionSettled,
+    ActionUnsure,
     Event,
+    Outcome,
     RunFinished,
     RunStarted,
     RunStopped,
+    RunWaiting,
+    TryFailed,
 )
 from latch.core.state import RunState, fold
-from latch.core.steps import MODEL, Answer, Do, Finish, Plan, Stop, UseTool, next_step
+from latch.core.steps import (
+    MODEL,
+    Answer,
+    Do,
+    Doubt,
+    Finish,
+    Plan,
+    Stop,
+    UseTool,
+    Wait,
+    next_step,
+)
 
 STARTED = RunStarted(agent="support", task="My mug arrived broken")
 ASK = ActionPlanned(action_id="a1", tool=MODEL, arguments={})
@@ -20,9 +36,9 @@ LOOK_UP = ActionPlanned(action_id="a2", tool="look_up_order", arguments={"order"
 ANSWER = Answer(text="A new mug is on its way.").model_dump_json()
 
 
-def ended(action: ActionPlanned, result: str) -> list[Event]:
+def ended(action: ActionPlanned, result: str, outcome: Outcome = "happened") -> list[Event]:
     """The action was planned, and this came back."""
-    return [action, ActionSettled(action_id=action.action_id, outcome="happened", result=result)]
+    return [action, ActionSettled(action_id=action.action_id, outcome=outcome, result=result)]
 
 
 def test_a_new_run_asks_the_model() -> None:
@@ -30,8 +46,18 @@ def test_a_new_run_asks_the_model() -> None:
 
 
 def test_a_planned_action_gets_done() -> None:
-    assert next_step(fold([STARTED, ASK])) == Do(ASK)
-    assert next_step(fold([STARTED, *ended(ASK, WANTS_LOOK_UP), LOOK_UP])) == Do(LOOK_UP)
+    assert next_step(fold([STARTED, ASK])) == Do(ASK, unsure=False)
+    asked = [STARTED, ASK, ActionSent(action_id="a1"), *ended(ASK, WANTS_LOOK_UP)[1:]]
+    assert next_step(fold([*asked, LOOK_UP])) == Do(LOOK_UP, unsure=False)
+
+
+def test_a_sent_action_without_a_result_is_unsure() -> None:
+    sent = [STARTED, ASK, ActionSent(action_id="a1")]
+    assert next_step(fold(sent)) == Doubt("a1")
+    assert next_step(replace(fold(sent), steps=50)) == Doubt("a1")
+
+    unsure = [*sent, ActionUnsure(action_id="a1", reason="TimeoutError()")]
+    assert next_step(fold(unsure)) == Do(ASK, unsure=True)
 
 
 def test_the_tool_the_model_wants_gets_planned() -> None:
@@ -48,6 +74,16 @@ def test_a_result_goes_back_to_the_model(result: str) -> None:
     assert next_step(state) == Plan(MODEL, {})
 
 
+@pytest.mark.parametrize("outcome", ["refused", "did_not_happen"])
+def test_the_model_decides_what_to_do_after_a_no(outcome: Outcome) -> None:
+    tool_said_no = [*ended(ASK, WANTS_LOOK_UP), *ended(LOOK_UP, "The shop is closed", outcome)]
+    assert next_step(fold([STARTED, *tool_said_no])) == Plan(MODEL, {})
+
+    # The second text looks like an answer, but the model never gave it.
+    for text in ("Too many questions", ANSWER):
+        assert next_step(fold([STARTED, *ended(ASK, text, outcome)])) == Plan(MODEL, {})
+
+
 def test_an_answer_finishes_the_run() -> None:
     state = fold([STARTED, *ended(ASK, ANSWER)])
 
@@ -60,24 +96,63 @@ def test_a_finished_run_has_nothing_left_to_do() -> None:
     assert next_step(state) is None
 
 
-AFTER_THE_MODEL = RunState(last_tool=MODEL, last_result=WANTS_LOOK_UP)
-AFTER_THE_TOOL = RunState(last_tool="look_up_order", last_result="A blue mug")
+AFTER_THE_MODEL = RunState(last_tool=MODEL, last_outcome="happened", last_result=WANTS_LOOK_UP)
+AFTER_THE_TOOL = RunState(
+    last_tool="look_up_order", last_outcome="happened", last_result="A blue mug"
+)
+AFTER_A_NO = replace(AFTER_THE_MODEL, last_outcome="refused")
 
 
-@pytest.mark.parametrize("before", [AFTER_THE_MODEL, AFTER_THE_TOOL], ids=["model", "tool"])
+@pytest.mark.parametrize(
+    "before", [AFTER_THE_MODEL, AFTER_THE_TOOL, AFTER_A_NO], ids=["model", "tool", "no"]
+)
 def test_a_run_is_stopped_after_50_steps(before: RunState) -> None:
     assert isinstance(next_step(replace(before, steps=49)), Plan)
     assert next_step(replace(before, steps=50)) == Stop("It wasn't finished after 50 steps")
-    assert next_step(replace(before, steps=51)) == Stop("It wasn't finished after 50 steps")
+    assert next_step(replace(before, steps=51)) == Stop("It wasn't finished after 51 steps")
+
+    helped = replace(before, steps_before=51)  # a person lets it go on
+    assert isinstance(next_step(replace(helped, steps=100)), Plan)
+    assert next_step(replace(helped, steps=101)) == Stop("It wasn't finished after 101 steps")
 
 
 def test_the_last_step_still_counts() -> None:
-    answered = RunState(steps=50, last_tool=MODEL, last_result=ANSWER)
+    answered = replace(AFTER_THE_MODEL, steps=50, last_result=ANSWER)
     assert next_step(answered) == Finish("A new mug is on its way.")
 
     # It's already planned, so we first have to know how it ends.
-    planned = replace(AFTER_THE_MODEL, steps=50, open_action=LOOK_UP)
-    assert next_step(planned) == Do(LOOK_UP)
+    planned = replace(AFTER_THE_MODEL, steps=50, open_action=LOOK_UP, action_status="planned")
+    assert next_step(planned) == Do(LOOK_UP, unsure=False)
+
+
+def test_a_person_has_to_help_after_five_tries() -> None:
+    failed = TryFailed(reason="No table")
+    lost = ActionUnsure(action_id="a1", reason="TimeoutError()")
+    sent = ActionSent(action_id="a1")
+
+    assert next_step(fold([STARTED, ASK, *[failed] * 4])) == Do(ASK, unsure=False)
+    wait = Wait("It failed 5 times. The last time: No table")
+    assert next_step(fold([STARTED, ASK, *[failed] * 5])) == wait
+    assert next_step(fold([STARTED, ASK, *[failed] * 6])) == wait
+    both = [STARTED, ASK, *[sent, lost] * 3, failed]
+    assert next_step(fold(both)) == Do(ASK, unsure=True)
+    assert next_step(fold([*both, failed])) == wait
+    assert next_step(fold([STARTED, ASK, *[sent, lost] * 5])) == Wait(
+        "It failed 5 times. The last time: TimeoutError()"
+    )
+
+
+def test_every_success_gives_five_new_tries() -> None:
+    four = [TryFailed(reason="No table")] * 4
+    planned: list[Event] = [STARTED, *four, ASK, *four]
+    assert next_step(fold(planned)) == Do(ASK, unsure=False)
+
+    answered = [*planned, *ended(ASK, WANTS_LOOK_UP)[1:], *four]
+    assert next_step(fold(answered)) == Plan("look_up_order", {"order": 1042})
+
+
+def test_a_waiting_run_has_nothing_left_to_do() -> None:
+    assert next_step(fold([STARTED, ASK, RunWaiting(reason="Nobody knows")])) is None
 
 
 def test_a_stopped_run_has_nothing_left_to_do() -> None:

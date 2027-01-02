@@ -1,6 +1,12 @@
-"""The mug shop's agent. Its model only follows a script, so it always looks up order 1042."""
+"""The mug shop's agents. Their models only follow a script, so they always do the same."""
 
-from examples.support.tools import look_up_order
+from examples.support.tools import (
+    add_note,
+    look_up_order,
+    refund,
+    send_email,
+    ship_replacement,
+)
 from latch.core.steps import Answer, UseTool
 from latch.models.scripted import ScriptedModel
 from latch.worker.loop import Agent
@@ -14,5 +20,69 @@ support = Agent(
         ],
         wait=1,
     ),
-    tools={"look_up_order": look_up_order},
+    tools=[look_up_order],
+)
+
+notes = Agent(
+    name="notes",
+    model=ScriptedModel(
+        [
+            UseTool(tool="add_note", arguments={"order": 1042, "text": "The handle is broken"}),
+            Answer(text="I wrote it down for the shop."),
+        ],
+        wait=1,
+    ),
+    tools=[add_note],
+)
+
+refunds = Agent(
+    name="refunds",
+    model=ScriptedModel(
+        [
+            UseTool(tool="refund", arguments={"order": 1042, "dollars": 8}),
+            Answer(text="You get your $8 back."),
+        ],
+        wait=1,
+    ),
+    tools=[refund],
+)
+
+replacements = Agent(
+    name="replacements",
+    model=ScriptedModel(
+        [
+            UseTool(tool="ship_replacement", arguments={"order": 1042}),
+            Answer(text="A new mug is on its way."),
+        ],
+        wait=1,
+    ),
+    tools=[ship_replacement],
+)
+
+emails = Agent(
+    name="emails",
+    model=ScriptedModel(
+        [
+            UseTool(tool="send_email", arguments={"order": 1042, "text": "Sorry for the mug!"}),
+            Answer(text="I wrote to the customer."),
+        ],
+        wait=1,
+    ),
+    tools=[send_email],
+)
+
+everything = Agent(
+    name="everything",
+    model=ScriptedModel(
+        [
+            UseTool(tool="look_up_order", arguments={"order": 1042}),
+            UseTool(tool="add_note", arguments={"order": 1042, "text": "The handle is broken"}),
+            UseTool(tool="refund", arguments={"order": 1042, "dollars": 8}),
+            UseTool(tool="ship_replacement", arguments={"order": 1042}),
+            UseTool(tool="send_email", arguments={"order": 1042, "text": "Sorry for the mug!"}),
+            Answer(text="You get your $8 back, and a new mug is on its way."),
+        ],
+        wait=1,
+    ),
+    tools=[look_up_order, add_note, refund, ship_replacement, send_email],
 )

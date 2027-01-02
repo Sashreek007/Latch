@@ -15,8 +15,9 @@ from psycopg import AsyncConnection
 from psycopg.conninfo import make_conninfo
 from psycopg.sql import SQL, Identifier
 
+from examples.support import tools
 from latch.cli.app import describe
-from latch.core.events import RunStarted
+from latch.core.events import ActionSent, ActionUnsure, Event, RunStarted
 from latch.store.clock import PostgresClock
 from latch.store.database import LOCAL
 from latch.store.runs import history, overview, start
@@ -69,9 +70,18 @@ async def start_worker(database: AsyncConnection, tmp_path: Path) -> AsyncIterat
         print(worker.output.read_text())  # pytest shows this only if the test fails
 
 
-async def start_runs(database: AsyncConnection, how_many: int) -> list[UUID]:
+@pytest.fixture
+async def shop(database: AsyncConnection) -> AsyncConnection:
+    """Latch's tables, and the one that belongs to the mug shop."""
+    await database.execute((Path(tools.__file__).parent / "tables.sql").read_bytes())
+    return database
+
+
+async def start_runs(
+    database: AsyncConnection, how_many: int, agent: str = "support"
+) -> list[UUID]:
     now = await PostgresClock(database).now()
-    started = RunStarted(agent="support", task=TASK)
+    started = RunStarted(agent=agent, task=TASK)
     return [await start(database, started, now) for _ in range(how_many)]
 
 
@@ -101,12 +111,23 @@ async def let_workers_in(database: AsyncConnection, allowed: bool) -> None:
             )
 
 
-async def check(database: AsyncConnection, run_ids: list[UUID]) -> None:
-    """Every run is done, and nothing in it is missing or there twice."""
+async def check(database: AsyncConnection, run_ids: list[UUID]) -> int:
+    """Every run is done, and nothing in it is missing or there twice.
+
+    Only a lost action was sent twice, with "unsure" in between. Returns how many that were.
+    """
     assert await not_done(database) == []
+    lost = 0
     for run_id in run_ids:
-        events = await history(database, run_id)
+        events: list[Event] = []
+        for event in await history(database, run_id):
+            if isinstance(event, ActionUnsure):
+                assert events.pop() == ActionSent(action_id=event.action_id)
+                lost += 1
+            else:
+                events.append(event)
         assert [describe(number, event) for number, event in enumerate(events, 1)] == LINES
+    return lost
 
 
 async def test_three_workers_finish_fifty_runs(
@@ -117,7 +138,7 @@ async def test_three_workers_finish_fifty_runs(
 
     await wait_until_left(database, 0)
 
-    await check(database, run_ids)
+    assert await check(database, run_ids) == 0
     for worker in workers:
         assert len(worker.lines()) > 1  # all of them helped
         assert worker.process.poll() is None  # and they're still running
@@ -141,7 +162,7 @@ async def test_the_others_finish_the_run_of_a_killed_worker(
     assert await not_done(database) == [(run_id, "support", events, "borrowed")]
 
     await wait_until_left(database, 0)
-    await check(database, run_ids)
+    assert await check(database, run_ids) == 1  # the question that the killed worker had asked
 
 
 async def test_a_frozen_worker_wakes_up_too_late(
@@ -165,7 +186,7 @@ async def test_a_frozen_worker_wakes_up_too_late(
     sleeper.process.send_signal(signal.SIGCONT)
     run_ids += await start_runs(database, 1)
     await wait_until_left(database, 0)
-    await check(database, run_ids)
+    assert await check(database, run_ids) == 1
 
 
 async def test_a_worker_frozen_in_the_middle_of_a_save_blocks_nobody(
@@ -183,7 +204,42 @@ async def test_a_worker_frozen_in_the_middle_of_a_save_blocks_nobody(
     sleeper.process.send_signal(signal.SIGCONT)
     run_ids += await start_runs(database, 1)
     await wait_until_left(database, 0)
-    await check(database, run_ids)
+    assert await check(database, run_ids) == 0  # it was only saving a plan
+
+
+async def check_notes(shop: AsyncConnection, run_ids: list[UUID]) -> None:
+    """Each run wrote one note and saved one event about it, and nothing was ever unsure."""
+    assert await not_done(shop) == []
+    cursor = await shop.execute("SELECT count(*) FROM notes")
+    assert await cursor.fetchone() == (len(run_ids),)
+    for run_id in run_ids:
+        events = await history(shop, run_id)
+        assert [event.type for event in events].count("action_settled") == 3
+        assert not any(isinstance(event, ActionUnsure) for event in events)
+
+
+async def test_a_worker_that_dies_after_writing_a_note_leaves_none(
+    shop: AsyncConnection, start_worker: StartWorker
+) -> None:
+    run_ids = await start_runs(shop, 3, "notes")
+    victim = await start_worker("tests.dying_notes")
+    assert await asyncio.to_thread(victim.process.wait, 20) == -signal.SIGKILL
+    cursor = await shop.execute("SELECT count(*) FROM notes")
+    assert await cursor.fetchone() == (0,)
+
+    await start_worker("tests.slow")
+    await wait_until_left(shop, 0)
+    await check_notes(shop, run_ids)
+
+
+async def test_a_note_that_takes_longer_than_the_lease_is_written_once(
+    shop: AsyncConnection, start_worker: StartWorker
+) -> None:
+    run_ids = [*await start_runs(shop, 1, "busy"), *await start_runs(shop, 1, "notes")]
+    await asyncio.gather(*[start_worker("tests.slow_notes") for _ in range(3)])
+
+    await wait_until_left(shop, 0)
+    await check_notes(shop, run_ids)
 
 
 async def test_workers_carry_on_when_postgres_is_back(
@@ -192,7 +248,7 @@ async def test_workers_carry_on_when_postgres_is_back(
     workers = await asyncio.gather(start_worker("tests.slow"), start_worker("tests.slow"))
     run_ids = await start_runs(database, 20)
     async with asyncio.timeout(20):
-        while sum(events for _, _, events, _ in await not_done(database)) < 80:  # half of them
+        while sum(events for _, _, events, _ in await not_done(database)) < 110:  # half of them
             await asyncio.sleep(0.01)
 
     await let_workers_in(database, False)
@@ -201,7 +257,7 @@ async def test_workers_carry_on_when_postgres_is_back(
     await let_workers_in(database, True)
 
     await wait_until_left(database, 0)
-    await check(database, run_ids)
+    assert await check(database, run_ids) <= 2  # each worker had at most one action
     for worker in workers:
         lines = worker.lines()
         assert sum(line.startswith("Lost Postgres") for line in lines) == 1

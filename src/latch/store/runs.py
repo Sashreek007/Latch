@@ -1,12 +1,14 @@
 """Saves runs and what happened in them."""
 
+from collections.abc import Callable, Sequence
 from datetime import datetime, timedelta
 from uuid import UUID, uuid4
 
 from psycopg import AsyncConnection
 
 from latch.core.events import Event, RunStarted, from_json, to_json
-from latch.core.state import Status
+from latch.core.state import RunState, Status, apply, fold
+from latch.store import actions
 
 LEASE = timedelta(seconds=30)  # how long a worker borrows a run, if nobody says otherwise
 
@@ -30,9 +32,10 @@ async def start(connection: AsyncConnection, started: RunStarted, now: datetime)
 async def append(
     connection: AsyncConnection, run_id: UUID, ticket: int, event: Event, status: Status
 ) -> int:
-    """Saves the event and the run's new status, both or neither. Returns the event's number.
+    """Saves the event, its action and the run's new status, all or nothing.
 
-    Saves nothing and raises LostLease if another worker has the run.
+    Returns the event's number. Raises LostLease if another worker has the run, and WrongMove if
+    the action can't go there from where it is.
     """
     async with connection.transaction():
         # Anyone else who wants a number for this run waits here until we're done.
@@ -45,6 +48,7 @@ async def append(
         if row is None:
             raise LostLease(f"Ticket {ticket} for run {run_id} is too old")
         seq: int = row[0]
+        await actions.update(connection, run_id, event)
         await connection.execute(
             "INSERT INTO events (run_id, seq, data) VALUES (%s, %s, %s)",
             [run_id, seq, to_json(event)],
@@ -98,6 +102,15 @@ async def renew(
         raise LostLease(f"Ticket {ticket} for run {run_id} is too old")
 
 
+async def lock(connection: AsyncConnection, run_id: UUID, ticket: int) -> None:
+    """Until the transaction ends, nobody can claim the run, even if the lease ends before that."""
+    cursor = await connection.execute(
+        "SELECT FROM runs WHERE id = %s AND ticket = %s FOR UPDATE", [run_id, ticket]
+    )
+    if cursor.rowcount == 0:
+        raise LostLease(f"Ticket {ticket} for run {run_id} is too old")
+
+
 async def put_back(
     connection: AsyncConnection, run_id: UUID, ticket: int, wake_at: datetime
 ) -> None:
@@ -110,6 +123,35 @@ async def put_back(
         "UPDATE runs SET lease_ends_at = NULL, wake_at = %s WHERE id = %s AND ticket = %s",
         [wake_at, run_id, ticket],
     )
+
+
+async def decide(
+    connection: AsyncConnection,
+    run_id: UUID,
+    now: datetime,
+    choose: Callable[[RunState], Sequence[Event]],
+) -> list[tuple[int, Event]]:
+    """Saves what a person has decided, and makes the run ready. Returns the events' numbers too.
+
+    `choose` gets the run's state and returns the events. If it raises an error, nothing changes.
+    """
+    saved: list[tuple[int, Event]] = []
+    async with connection.transaction():
+        # Like a claim. Other people wait here until we're done, and then see what we've saved.
+        cursor = await connection.execute(
+            "UPDATE runs SET ticket = ticket + 1 WHERE id = %s RETURNING ticket", [run_id]
+        )
+        row = await cursor.fetchone()
+        if row is None:
+            raise LookupError(f"There is no run {run_id}")
+        [ticket] = row
+        state = fold(await history(connection, run_id))
+        for event in choose(state):
+            state = apply(state, event)
+            number = await append(connection, run_id, ticket, event, state.status)
+            saved.append((number, event))
+        await put_back(connection, run_id, ticket, now)
+    return saved
 
 
 async def overview(connection: AsyncConnection, now: datetime) -> list[tuple[UUID, str, int, str]]:

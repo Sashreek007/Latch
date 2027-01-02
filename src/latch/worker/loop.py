@@ -1,30 +1,73 @@
 """Works on runs, one step at a time. Everything it needs to know is in the run's events."""
 
 import asyncio
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+import random
+from collections.abc import Awaitable, Callable, Sequence
 from contextlib import suppress
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import datetime, timedelta
+from functools import partial
 from uuid import UUID
 
 from psycopg import AsyncConnection, OperationalError
 
-from latch.core.events import ActionPlanned, ActionSettled, Event, RunFinished, RunStopped
-from latch.core.state import apply, fold
-from latch.core.steps import MODEL, Do, Finish, Plan, Stop, next_step
+from latch.core.actions import DidNotHappen, Found, Refused, StillUnsure
+from latch.core.events import (
+    ActionPlanned,
+    ActionSent,
+    ActionSettled,
+    ActionUnsure,
+    Event,
+    RunFinished,
+    RunStopped,
+    RunWaiting,
+    TryFailed,
+)
+from latch.core.retry import pause
+from latch.core.settle import AskPerson, LookUp, SendAgain, WaitUntil, settle
+from latch.core.state import RunState, apply, fold
+from latch.core.steps import MODEL, Do, Doubt, Finish, Plan, Stop, Wait, next_step
 from latch.models.scripted import ScriptedModel
 from latch.store.clock import Clock
-from latch.store.runs import LostLease, append, claim, history, put_back, renew
+from latch.store.runs import LostLease, append, claim, history, lock, put_back, renew
+from latch.tools.tool import Tool, WrongRequest, find, read_arguments
 
 LOOK_AGAIN = 1  # seconds, when there was nothing to claim
-TRY_AGAIN = timedelta(minutes=1)  # when a run had an error
+LOOK_LATER = timedelta(minutes=1)  # when a run has an error that can't even be saved
+SEND_WITHIN = timedelta(seconds=5)  # after it was saved as sent. Later could be too late.
 
 
 @dataclass(frozen=True)
 class Agent:
     name: str
     model: ScriptedModel
-    tools: Mapping[str, Callable[..., Awaitable[str]]]
+    tools: Sequence[Tool]
+
+    def __post_init__(self) -> None:
+        names = [tool.name for tool in self.tools]
+        for name in names:
+            if names.count(name) > 1:
+                raise ValueError(f"The agent {self.name!r} has two tools called {name!r}")
+
+
+@dataclass(frozen=True)
+class Turn:
+    """One worker's turn with one run. Without the right ticket it can't save anything."""
+
+    connection: AsyncConnection
+    clock: Clock
+    run_id: UUID
+    ticket: int
+    saved: Callable[[UUID, int, Event], None]
+
+    async def save(self, state: RunState, event: Event) -> None:
+        """Saves what happened next in a run that was in this state."""
+        self.saved(self.run_id, await self.append(state, event), event)
+
+    async def append(self, state: RunState, event: Event) -> int:
+        """The same, but in a transaction, where it isn't certain yet. So it tells nobody."""
+        status = apply(state, event).status
+        return await append(self.connection, self.run_id, self.ticket, event, status)
 
 
 async def work(
@@ -34,13 +77,24 @@ async def work(
     find_agent: Callable[[str], Agent],
     saved: Callable[[UUID, int, Event], None],
     failed: Callable[[UUID, Exception], None],
+    stopping: Callable[[], None],
 ) -> None:
-    """Calls `saved` for each event, and `failed` when a run has an error.
+    """Calls `saved` for each event, and `failed` if a run has an error that can't be saved.
 
-    Only ends with an OperationalError, when Postgres is gone.
+    Only ends with an OperationalError, when Postgres is gone, or after Ctrl-C. If it has to finish
+    a turn before that, it calls `stopping`.
     """
     while True:
-        if not await take_a_turn(connection, clock, lease, find_agent, saved, failed):
+        turn = asyncio.create_task(take_a_turn(connection, clock, lease, find_agent, saved, failed))
+        try:
+            found_a_run = await asyncio.shield(turn)
+        except asyncio.CancelledError:  # somebody pressed Ctrl-C
+            if not turn.done():
+                stopping()
+                with suppress(OperationalError):
+                    await turn  # maybe it's in the middle of a refund. A second Ctrl-C ends it too.
+            raise
+        if not found_a_run:
             await clock.sleep(LOOK_AGAIN)
 
 
@@ -53,37 +107,55 @@ async def take_a_turn(
     failed: Callable[[UUID, Exception], None],
 ) -> bool:
     """Claims a run, does one step and puts it back. False means there was nothing to claim."""
-    claiming = asyncio.create_task(claim(connection, await clock.now(), lease))
+    claimed = await claim(connection, await clock.now(), lease)
+    if claimed is None:
+        return False
+
+    run_id, agent_name, ticket = claimed
+    turn = Turn(connection, clock, run_id, ticket, saved)
     try:
-        claimed = await asyncio.shield(claiming)
-        if claimed is None:
-            return False
-
-        run_id, agent_name, ticket = claimed
-        try:
-            async with asyncio.TaskGroup() as tasks:
-                heartbeat = tasks.create_task(keep_lease(connection, clock, lease, run_id, ticket))
-                done = await step(connection, find_agent(agent_name), run_id, ticket)
-                heartbeat.cancel()
-        except ExceptionGroup as group:
-            error = group.exceptions[0]  # a TaskGroup wraps every error, so take it out again
-            if isinstance(error, LostLease):
-                return True  # the step was stopped, and the run is somebody else's problem now
-            # If Postgres is gone, this fails too, and the worker has to connect again.
-            await put_back(connection, run_id, ticket, await clock.now() + TRY_AGAIN)
-            failed(run_id, error)
-            return True
-
-        if done:
-            saved(run_id, *done)
+        async with asyncio.TaskGroup() as tasks:
+            heartbeat = tasks.create_task(keep_lease(connection, clock, lease, run_id, ticket))
+            wake_at = await step(turn, find_agent(agent_name))
+            heartbeat.cancel()
+    except ExceptionGroup as group:
+        # A TaskGroup wraps every error, so take it out again.
+        await try_later(turn, group.exceptions[0], failed)
+        return True
+    except asyncio.CancelledError:  # somebody pressed Ctrl-C twice
         await put_back(connection, run_id, ticket, await clock.now())
-    except asyncio.CancelledError:  # somebody pressed Ctrl-C
-        with suppress(OperationalError):  # if Postgres is gone, the lease has to run out
-            if claimed := await claiming:  # even if that was in the middle of the claim
-                run_id, _, ticket = claimed
-                await put_back(connection, run_id, ticket, await clock.now())
         raise
+
+    await put_back(connection, run_id, ticket, wake_at or await clock.now())
     return True
+
+
+async def try_later(
+    turn: Turn, error: Exception, failed: Callable[[UUID, Exception], None]
+) -> None:
+    """Saves what went wrong, and puts the run to sleep for a while."""
+    try:
+        state = fold(await history(turn.connection, turn.run_id))
+        if state.open_action is not None and state.action_status == "sent":
+            # A timeout, for example. So it may have happened.
+            action_id = state.open_action.action_id
+            problem = ActionUnsure(action_id=action_id, reason=repr(error))
+        else:
+            problem = TryFailed(reason=repr(error))
+        await turn.save(state, problem)
+        state = apply(state, problem)
+        todo = next_step(state)
+        if isinstance(todo, Wait):  # this was the last try, so don't let the person wait too
+            await turn.save(state, RunWaiting(reason=todo.reason))
+        sleep = pause(state.failed_tries, random.random())
+    except OperationalError:  # Postgres is gone, so the worker has to connect again
+        raise
+    except LostLease:  # the run is somebody else's problem now
+        return
+    except Exception:  # for example if this version of Latch can't read the run's events
+        failed(turn.run_id, error)
+        sleep = LOOK_LATER
+    await put_back(turn.connection, turn.run_id, turn.ticket, await turn.clock.now() + sleep)
 
 
 async def keep_lease(
@@ -98,38 +170,139 @@ async def keep_lease(
         await renew(connection, run_id, ticket, await clock.now(), lease)
 
 
-async def step(
-    connection: AsyncConnection, agent: Agent, run_id: UUID, ticket: int
-) -> tuple[int, Event] | None:
-    """Does the next step, saves it and gives it back. None means there was nothing to do."""
-    events = await history(connection, run_id)
+async def step(turn: Turn, agent: Agent) -> datetime | None:
+    """Does the next step and saves it. Does nothing if the run is over.
+
+    If it's too early for the next step, this returns when it isn't any more.
+    """
+    events = await history(turn.connection, turn.run_id)
     state = fold(events)
 
     match next_step(state):
         case Plan(tool, arguments):
-            event = ActionPlanned(action_id=f"a{state.steps + 1}", tool=tool, arguments=arguments)
-        case Do(action):
-            result = await do(agent, action, events)
-            event = ActionSettled(action_id=action.action_id, outcome="happened", result=result)
+            action_id = f"a{state.steps + 1}"
+            plan = ActionPlanned(action_id=action_id, tool=tool, arguments=arguments)
+            await turn.save(state, plan)
+        case Doubt(action_id):
+            reason = "It was sent, but no result was saved"
+            await turn.save(state, ActionUnsure(action_id=action_id, reason=reason))
+        case Do(action, unsure):
+            return await do(turn, agent, events, state, action, unsure)
+        case Wait(reason):
+            await turn.save(state, RunWaiting(reason=reason))
         case Finish(answer):
-            event = RunFinished(answer=answer)
+            await turn.save(state, RunFinished(answer=answer))
         case Stop(reason):
-            event = RunStopped(reason=reason)
+            await turn.save(state, RunStopped(reason=reason))
         case None:
-            return None
+            pass
+    return None
 
-    status = apply(state, event).status
-    saving = asyncio.create_task(append(connection, run_id, ticket, event, status))
+
+async def do(
+    turn: Turn,
+    agent: Agent,
+    events: Sequence[Event],
+    state: RunState,
+    action: ActionPlanned,
+    unsure: bool,
+) -> datetime | None:
+    """Checks the action, does it in the way that fits its kind, and saves how it ended.
+
+    If an earlier try may still arrive, this does nothing and returns when that's over.
+    """
+    action_id = action.action_id
     try:
-        number = await asyncio.shield(saving)
-    except asyncio.CancelledError:
-        await saving  # Ctrl-C has to wait until this is saved
+        tools = [as_tool(agent.model, events)] if action.tool == MODEL else agent.tools
+        tool = find(tools, action.tool)
+        arguments = tool.check(action.arguments)
+    except WrongRequest as problem:
+        if unsure:  # somebody changed the tool after it was sent
+            raise
+        refused = ActionSettled(action_id=action_id, outcome="refused", result=str(problem))
+        return await turn.save(state, refused)
+
+    # Never change how a key is made. Runs that are in the middle of a try would get a new one.
+    key = f"{turn.run_id}-{action_id}"
+    if unsure:
+        match settle(tool.name, tool.kind, state, await turn.clock.now()):
+            case SendAgain():
+                pass
+            case WaitUntil(time):
+                return time
+            case LookUp():
+                assert tool.lookup is not None  # every tool of this kind has one
+                answer = await tool.lookup(key, **arguments)
+                if isinstance(answer, Found):
+                    return await turn.save(state, happened(action_id, answer.result))
+                # It wasn't found, and it can't arrive any more. So go on, and send it again.
+            case AskPerson(reason):
+                return await turn.save(state, RunWaiting(reason=reason))
+
+    call = partial(tool, **arguments)
+    try:
+        if tool.kind == "local":
+            await do_here(turn, state, action_id, partial(call, turn.connection))
+        elif tool.kind in ("keyed", "lookup"):
+            await do_outside(turn, state, action_id, tool, partial(call, key))
+        else:
+            await do_outside(turn, state, action_id, tool, call)
+    except (DidNotHappen, Refused) as no:  # the model decides what to do next
+        outcome = "refused" if isinstance(no, Refused) else "did_not_happen"
+        await turn.save(state, ActionSettled(action_id=action_id, outcome=outcome, result=str(no)))
+    return None
+
+
+def happened(action_id: str, result: object) -> ActionSettled:
+    return ActionSettled(action_id=action_id, outcome="happened", result=str(result))
+
+
+async def do_here(
+    turn: Turn, state: RunState, action_id: str, call: Callable[[], Awaitable[str]]
+) -> None:
+    """What the tool writes is saved together with the event, or not at all. So it's never unsure.
+
+    The run stays locked until then, because Postgres only shows a new lease after a transaction.
+    """
+    async with turn.connection.transaction():
+        await lock(turn.connection, turn.run_id, turn.ticket)
+        event = happened(action_id, await call())
+        number = await turn.append(state, event)
+    turn.saved(turn.run_id, number, event)
+
+
+async def do_outside(
+    turn: Turn, state: RunState, action_id: str, tool: Tool, call: Callable[[], Awaitable[str]]
+) -> None:
+    """Writes it down first, so that a crash leaves a trace."""
+    sent = ActionSent(action_id=action_id)
+    again = state.action_status == "unsure"
+    now = await turn.clock.now()
+    latest = now + SEND_WITHIN
+    if tool.key_lifetime is not None:
+        # The service has known the key since the first try, so that's when its time began.
+        key_until = state.key_until if again else now + tool.key_lifetime
+        sent = ActionSent(action_id=action_id, key_until=key_until)
+    if tool.late_window is not None:
+        sent = ActionSent(action_id=action_id, certain_at=latest + tool.late_window)
+    await turn.save(state, sent)
+
+    try:
+        if await turn.clock.now() > latest:  # maybe the computer was asleep
+            raise DidNotHappen("It wasn't sent, because the worker stood still for too long")
+        result = await call()
+    except DidNotHappen as no:
+        if again and tool.kind == "keyed":  # this try can't speak for the ones before
+            raise StillUnsure(f"Only this try is certain that it didn't happen: {no}") from no
         raise
-    return number, event
+    await turn.save(state, happened(action_id, result))
 
 
-async def do(agent: Agent, action: ActionPlanned, events: Sequence[Event]) -> str:
-    if action.tool == MODEL:
-        reply = await agent.model.ask(events)
-        return reply.model_dump_json()
-    return await agent.tools[action.tool](**action.arguments)
+def as_tool(model: ScriptedModel, events: Sequence[Event]) -> Tool:
+    """Asking the model is like a tool that reads. Asking twice costs a bit, but does no harm."""
+
+    async def ask() -> str:
+        return (await model.ask(events)).model_dump_json()
+
+    arguments = read_arguments(ask, "read")
+    return Tool(MODEL, "read", "", arguments, ask, None, None, None)

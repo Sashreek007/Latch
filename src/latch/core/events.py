@@ -4,7 +4,7 @@ An event says what already happened, so it never changes. A run's list of events
 """
 
 import re
-from collections.abc import Mapping
+from datetime import datetime
 from typing import Annotated, Literal
 
 from pydantic import AfterValidator, BaseModel, Field, JsonValue, TypeAdapter
@@ -15,8 +15,25 @@ def _storable(text: str) -> str:
     return re.sub(r"[\x00\ud800-\udfff]", "�", text)
 
 
+def _all_storable(value: JsonValue) -> JsonValue:
+    match value:
+        case str():
+            return _storable(value)
+        case list():
+            return [_all_storable(item) for item in value]
+        case dict():
+            return {_storable(key): _all_storable(item) for key, item in value.items()}
+        case _:
+            return value
+
+
 # Text from outside. Saving it must never fail, because what it says already happened.
 Text = Annotated[str, AfterValidator(_storable)]
+Arguments = Annotated[dict[str, JsonValue], AfterValidator(_all_storable)]
+
+
+# How an action can end. There's no word for "unsure" here, because then it hasn't ended.
+Outcome = Literal["happened", "did_not_happen", "refused"]
 
 
 class RunStarted(BaseModel, frozen=True, extra="forbid"):
@@ -30,8 +47,17 @@ class ActionPlanned(BaseModel, frozen=True, extra="forbid", allow_inf_nan=False)
 
     type: Literal["action_planned"] = "action_planned"
     action_id: str
-    tool: str
-    arguments: Mapping[str, JsonValue]
+    tool: Text
+    arguments: Arguments
+
+
+class ActionSent(BaseModel, frozen=True, extra="forbid"):
+    """The action is about to be sent. From now on it may have happened, even after a crash."""
+
+    type: Literal["action_sent"] = "action_sent"
+    action_id: str
+    key_until: datetime | None = None  # the service may have forgotten the key after this
+    certain_at: datetime | None = None  # it can't arrive any more after this
 
 
 class ActionSettled(BaseModel, frozen=True, extra="forbid"):
@@ -39,8 +65,37 @@ class ActionSettled(BaseModel, frozen=True, extra="forbid"):
 
     type: Literal["action_settled"] = "action_settled"
     action_id: str
-    outcome: Literal["happened", "did_not_happen", "refused"]
+    outcome: Outcome
     result: Text
+
+
+class ActionUnsure(BaseModel, frozen=True, extra="forbid"):
+    """It was sent, but there was no clear answer. So it may have happened, or not."""
+
+    type: Literal["action_unsure"] = "action_unsure"
+    action_id: str
+    reason: Text
+
+
+class TryFailed(BaseModel, frozen=True, extra="forbid"):
+    """A step ended with an error, but nothing was sent. So it can simply be done again."""
+
+    type: Literal["try_failed"] = "try_failed"
+    reason: Text
+
+
+class RunWaiting(BaseModel, frozen=True, extra="forbid"):
+    """Latch can't go on by itself. Nobody works on the run until a person has helped."""
+
+    type: Literal["run_waiting"] = "run_waiting"
+    reason: Text
+
+
+class PersonDecided(BaseModel, frozen=True, extra="forbid"):
+    """A person has helped, so the run can go on."""
+
+    type: Literal["person_decided"] = "person_decided"
+    decision: Literal["happened", "did_not_happen", "go_on"]
 
 
 class RunFinished(BaseModel, frozen=True, extra="forbid"):
@@ -56,7 +111,18 @@ class RunStopped(BaseModel, frozen=True, extra="forbid"):
 
 
 # One of these. A new kind of event has to be added here too.
-Event = RunStarted | ActionPlanned | ActionSettled | RunFinished | RunStopped
+Event = (
+    RunStarted
+    | ActionPlanned
+    | ActionSent
+    | ActionSettled
+    | ActionUnsure
+    | TryFailed
+    | RunWaiting
+    | PersonDecided
+    | RunFinished
+    | RunStopped
+)
 
 # Looks at `type` first, to know which kind of event to make.
 _reader: TypeAdapter[Event] = TypeAdapter(Annotated[Event, Field(discriminator="type")])

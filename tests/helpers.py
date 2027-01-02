@@ -1,12 +1,21 @@
 """Small things that more than one test file needs."""
 
 import asyncio
+from collections.abc import Callable, Generator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from threading import Thread
+from uuid import UUID
 
+import httpx
 from psycopg import AsyncConnection
 
+from examples.services.server import Service
+from latch.core.events import Event
 from latch.store.database import LOCAL
+from latch.store.runs import LEASE
+from latch.worker.loop import Agent, take_a_turn
 
 NOON = datetime(2030, 1, 1, 12, tzinfo=UTC)
 
@@ -15,12 +24,15 @@ TASK = "Where is order 1042?"
 LINES = """\
   1  run_started     'Where is order 1042?'
   2  action_planned  model {}
-  3  action_settled  happened: '{"type":"use_tool","tool":"look_up_order","arguments":{"order":1042}}'
-  4  action_planned  look_up_order {'order': 1042}
-  5  action_settled  happened: 'One blue mug, delivered'
-  6  action_planned  model {}
-  7  action_settled  happened: '{"type":"answer","text":"Order 1042 is one blue mug, and it was delivered."}'
-  8  run_finished    'Order 1042 is one blue mug, and it was delivered.'
+  3  action_sent
+  4  action_settled  happened: '{"type":"use_tool","tool":"look_up_order","arguments":{"order":1042}}'
+  5  action_planned  look_up_order {'order': 1042}
+  6  action_sent
+  7  action_settled  happened: 'One blue mug, delivered'
+  8  action_planned  model {}
+  9  action_sent
+ 10  action_settled  happened: '{"type":"answer","text":"Order 1042 is one blue mug, and it was delivered."}'
+ 11  run_finished    'Order 1042 is one blue mug, and it was delivered.'
 """.splitlines()  # noqa: E501
 
 
@@ -53,3 +65,48 @@ class PretendClock:
 async def another(database: AsyncConnection) -> AsyncConnection:
     """One more connection to the same database, like another worker has."""
     return await AsyncConnection.connect(LOCAL, dbname=database.info.dbname, autocommit=True)
+
+
+def ignore(run_id: UUID, number: int, event: Event) -> None:
+    pass
+
+
+def stop(run_id: UUID, error: Exception) -> None:
+    """Most tests don't expect an error, so they have to see it."""
+    raise error
+
+
+async def finish(
+    database: AsyncConnection,
+    clock: PretendClock,
+    agent: Agent,
+    lease: timedelta = LEASE,
+    saved: Callable[[UUID, int, Event], None] = ignore,
+) -> None:
+    """Works until there's nothing left to claim."""
+    while await take_a_turn(database, clock, lease, lambda name: agent, saved, stop):
+        pass
+
+
+async def work_for(
+    seconds: int, database: AsyncConnection, clock: PretendClock, agent: Agent
+) -> None:
+    """After an error a run sleeps. So the clock moves on until nobody has anything to do."""
+    for _ in range(seconds):
+        await finish(database, clock, agent)
+        clock.advance(1)
+
+
+@contextmanager
+def running(service: Service) -> Generator[httpx.Client]:
+    """The service works in the background, and you get a client that knows its address."""
+    thread = Thread(target=service.serve_forever, kwargs={"poll_interval": 0.01})
+    thread.start()
+    try:
+        address = f"http://127.0.0.1:{service.server_port}"
+        with httpx.Client(base_url=address, timeout=5, trust_env=False) as client:
+            yield client
+    finally:
+        service.shutdown()
+        thread.join()
+        service.server_close()

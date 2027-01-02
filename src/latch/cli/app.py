@@ -4,8 +4,9 @@ import asyncio
 import importlib
 import os
 import sys
-from collections.abc import Coroutine
+from collections.abc import Callable, Coroutine, Sequence
 from datetime import timedelta
+from enum import StrEnum
 from importlib import metadata
 from typing import Annotated, Any, NoReturn
 from uuid import UUID
@@ -16,17 +17,27 @@ from psycopg.errors import UndefinedColumn, UndefinedTable
 
 from latch.core.events import (
     ActionPlanned,
+    ActionSent,
     ActionSettled,
+    ActionUnsure,
     Event,
+    PersonDecided,
     RunFinished,
     RunStarted,
     RunStopped,
+    RunWaiting,
+    TryFailed,
 )
+from latch.core.person import NoQuestion, answer, can_answer, can_go_on, go_on
+from latch.core.state import RunState, fold
 from latch.store.clock import PostgresClock
 from latch.store.database import connect, connect_again
-from latch.store.migrate import migrate
-from latch.store.runs import LEASE, history, overview, start
+from latch.store.migrate import migrate, new_files
+from latch.store.runs import LEASE, decide, history, overview, start
 from latch.worker.loop import Agent, work
+
+STUCK = ("waiting", "stopped")  # these runs need a person
+MIGRATE = "Latch's tables are missing or too old. Type `latch migrate` first."
 
 app = typer.Typer(no_args_is_help=True, add_completion=False)
 
@@ -83,23 +94,33 @@ def start_a_worker() -> None:
     """Start a worker. It does one step of a run, then one of the next, until Ctrl-C."""
 
     def saved(run_id: UUID, number: int, event: Event) -> None:
-        typer.echo(f"{str(run_id)[:8]}  {describe(number, event)}")
+        try:
+            typer.echo(f"{str(run_id)[:8]}  {describe(number, event)}")
+        except BrokenPipeError:  # nobody reads it any more, for example after `latch work | head`
+            os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+            raise SystemExit(1) from None  # it isn't the run's fault, so the worker stops
 
     def failed(run_id: UUID, error: Exception) -> None:
         problem = f"{type(error).__name__}: {error}"
-        typer.echo(f"{str(run_id)[:8]}  Trying again in a minute. {problem}", err=True)
+        typer.echo(f"{str(run_id)[:8]}  Looking at it again in a minute. {problem}", err=True)
+
+    def stopping() -> None:
+        typer.echo("\nFinishing this step first. Press Ctrl-C again to stop at once.", err=True)
 
     lease = read_lease()
     load_agents()  # stops here if they can't be loaded, because then no run would work
 
     async def command() -> None:
-        connection = await connect(lease)  # stops here if it's wrong from the start
+        async with await connect(lease) as connection:  # stops here if something is wrong already
+            if await new_files(connection):
+                fail(MIGRATE)
+        connection = await connect(lease)
         typer.echo(f"Worker {os.getpid()}. It looks for runs until you press Ctrl-C.")
         while True:
             try:
                 async with connection:
                     clock = PostgresClock(connection)
-                    return await work(connection, clock, lease, find_agent, saved, failed)
+                    return await work(connection, clock, lease, find_agent, saved, failed, stopping)
             except OperationalError as error:
                 reason = str(error).partition("\n")[0]
                 typer.echo(f"Lost Postgres, trying again every second. {reason}", err=True)
@@ -128,6 +149,64 @@ def list_runs() -> None:
     run(command())
 
 
+@app.command("waiting")
+def list_runs_that_need_a_person() -> None:
+    """List the runs that can't go on without a person, and why."""
+
+    async def command() -> None:
+        async with await connect() as connection:
+            runs = await overview(connection, await PostgresClock(connection).now())
+            stuck = [(run_id, agent) for run_id, agent, _, place in runs if place in STUCK]
+            for run_id, agent in stuck:
+                events = await history(connection, run_id)
+                last = events[-1]
+                assert isinstance(last, RunWaiting | RunStopped)
+                typer.echo(f"{run_id}  {agent:12}  {last.reason}")
+                state = fold(events)
+                action = state.open_action
+                if action is not None:
+                    typer.echo(f"  {action.tool} {action.arguments}")
+                if can_answer(state):
+                    typer.echo(f"  Find out, then: latch answer {run_id} happened")
+                    typer.echo(f"              or: latch answer {run_id} did-not-happen")
+                if can_go_on(state):
+                    typer.echo(f"  To try again:   latch continue {run_id}")
+        typer.echo(f"{len(stuck)} of {len(runs)} need a person")
+
+    run(command())
+
+
+class Answer(StrEnum):
+    happened = "happened"
+    did_not_happen = "did-not-happen"
+
+
+@app.command("answer")
+def answer_a_run(run_id: UUID, what: Answer) -> None:
+    """Say if the run's last action happened, after you've found out. Then the run goes on."""
+    help_a_run(run_id, lambda state: answer(state, what is Answer.happened))
+
+
+@app.command("continue")
+def continue_a_run(run_id: UUID) -> None:
+    """Let a run go on that was stopped, or that had five errors in a row."""
+    help_a_run(run_id, go_on)
+
+
+def help_a_run(run_id: UUID, choose: Callable[[RunState], Sequence[Event]]) -> None:
+    async def command() -> None:
+        async with await connect() as connection:
+            now = await PostgresClock(connection).now()
+            try:
+                saved = await decide(connection, run_id, now, choose)
+            except (LookupError, NoQuestion) as error:
+                fail(str(error))
+        for number, event in saved:
+            typer.echo(describe(number, event))
+
+    run(command())
+
+
 @app.command("show")
 def show_a_run(run_id: UUID) -> None:
     """Print everything that happened in a run."""
@@ -151,7 +230,7 @@ def run(command: Coroutine[Any, Any, None]) -> None:
     except OperationalError as error:
         fail(f"Can't use Postgres. Is it running?\n{error}")
     except (UndefinedTable, UndefinedColumn):
-        fail("Latch's tables are missing or too old. Type `latch migrate` first.")
+        fail(MIGRATE)
 
 
 def fail(message: str) -> NoReturn:
@@ -199,10 +278,16 @@ def describe(number: int, event: Event) -> str:
             text = f"{task!r}"
         case ActionPlanned(tool=tool, arguments=arguments):
             text = f"{tool} {arguments}"
+        case ActionSent():
+            text = ""
         case ActionSettled(outcome=outcome, result=result):
             text = f"{outcome}: {result!r}"
+        case ActionUnsure(reason=reason) | TryFailed(reason=reason):
+            text = reason
+        case RunWaiting(reason=reason) | RunStopped(reason=reason):
+            text = reason
+        case PersonDecided(decision=decision):
+            text = decision
         case RunFinished(answer=answer):
             text = f"{answer!r}"
-        case RunStopped(reason=reason):
-            text = reason
-    return f"{number:3}  {event.type:14}  {text}"
+    return f"{number:3}  {event.type:14}  {text}".rstrip()

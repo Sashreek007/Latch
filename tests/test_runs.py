@@ -6,14 +6,28 @@ from psycopg import AsyncConnection
 
 from latch.core.events import (
     ActionPlanned,
+    ActionSent,
     ActionSettled,
+    ActionUnsure,
     Event,
     RunFinished,
     RunStarted,
     RunStopped,
+    RunWaiting,
 )
+from latch.core.person import NoQuestion, answer
 from latch.core.state import apply, fold
-from latch.store.runs import LostLease, append, claim, history, overview, put_back, renew, start
+from latch.store.runs import (
+    LostLease,
+    append,
+    claim,
+    decide,
+    history,
+    overview,
+    put_back,
+    renew,
+    start,
+)
 from tests.helpers import NOON, after, another
 
 STARTED = RunStarted(agent="support", task="My mug arrived broken")
@@ -65,7 +79,7 @@ async def test_leaves_other_runs_alone(database: AsyncConnection, run_id: UUID) 
 async def test_many_writers_never_share_a_number(database: AsyncConnection, run_id: UUID) -> None:
     async def write() -> int:
         async with await another(database) as mine:
-            return await append(mine, run_id, 0, PLANNED, "ready")
+            return await append(mine, run_id, 0, STARTED, "ready")
 
     numbers = await asyncio.gather(*(write() for _ in range(10)))
 
@@ -82,9 +96,10 @@ async def test_a_result_with_an_odd_character_can_be_saved(
     database: AsyncConnection, run_id: UUID, odd: str
 ) -> None:
     settled = ActionSettled(action_id="a1", outcome="happened", result=f"a{odd}b")
+    await append(database, run_id, 0, PLANNED, "ready")
     await append(database, run_id, 0, settled, "ready")
 
-    cursor = await database.execute("SELECT data ->> 'result' FROM events WHERE seq = 2")
+    cursor = await database.execute("SELECT data ->> 'result' FROM events WHERE seq = 3")
     assert await cursor.fetchone() == ("a�b",)
 
 
@@ -257,6 +272,74 @@ async def test_nobody_waits_for_a_slow_worker(database: AsyncConnection, run_id:
 
         async with asyncio.timeout(2):
             assert await claim(database, NOON) == (other, "support", 1)
+
+
+EMAIL = ActionPlanned(action_id="a1", tool="send_email", arguments={})
+WAITING: list[Event] = [
+    EMAIL,
+    ActionSent(action_id="a1"),
+    ActionUnsure(action_id="a1", reason="TimeoutError()"),
+    RunWaiting(reason="Nobody knows if send_email happened"),
+]
+
+
+async def waiting_run(database: AsyncConnection) -> tuple[UUID, int]:
+    """Its worker has just saved that it's waiting, and still has it. Returns the ticket too."""
+    run_id = await start(database, STARTED, NOON)
+    claimed = await claim(database, NOON)
+    assert claimed is not None
+    state = fold([STARTED])
+    for event in WAITING:
+        state = apply(state, event)
+        await append(database, run_id, claimed[2], event, state.status)
+    return run_id, claimed[2]
+
+
+async def test_only_the_first_person_counts(database: AsyncConnection) -> None:
+    other, _ = await waiting_run(database)
+    run_id, _ = await waiting_run(database)
+    everyone = asyncio.Barrier(6)
+
+    async def person(number: int) -> int | str:
+        async with await another(database) as mine:
+            await everyone.wait()  # so that they all begin at the same moment
+            try:
+                await decide(mine, run_id, NOON, lambda state: answer(state, number % 2 == 0))
+            except NoQuestion as error:
+                return str(error)
+            return number
+
+    first, *late = sorted(await asyncio.gather(*(person(n) for n in range(6))), key=str)
+    assert isinstance(first, int)
+    assert late == ["Nobody has to find out anything for this run. It's ready."] * 5
+    decided = answer(fold([STARTED, *WAITING]), first % 2 == 0)
+    assert await history(database, run_id) == [STARTED, *WAITING, *decided]
+    assert await history(database, other) == [STARTED, *WAITING]
+
+
+async def test_after_an_answer_the_run_is_ready_at_once(database: AsyncConnection) -> None:
+    run_id, ticket = await waiting_run(database)
+    saved = await decide(database, run_id, after(1), lambda state: answer(state, True))
+    events = answer(fold([STARTED, *WAITING]), True)
+    assert saved == [(6, events[0]), (7, events[1])]
+
+    await put_back(database, run_id, ticket, after(20))  # its old worker is a bit slow
+    with pytest.raises(LostLease):
+        await append(database, run_id, ticket, WAITING[-1], "waiting")
+    assert await claim(database, after(0.9)) is None
+    assert await claim(database, after(1)) == (run_id, "support", ticket + 2)
+
+
+async def test_a_wrong_answer_changes_nothing(database: AsyncConnection, run_id: UUID) -> None:
+    claimed = await claim(database, NOON)
+    assert claimed is not None
+    with pytest.raises(NoQuestion):
+        await decide(database, run_id, after(99), lambda state: answer(state, True))
+    with pytest.raises(LookupError, match="There is no run"):
+        await decide(database, uuid4(), NOON, lambda state: answer(state, True))
+
+    await renew(database, run_id, claimed[2], NOON)  # the worker still has the run
+    assert await overview(database, NOON) == [(run_id, "support", 1, "borrowed")]
 
 
 async def test_the_overview_says_where_each_run_is(database: AsyncConnection) -> None:
