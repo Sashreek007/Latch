@@ -9,7 +9,7 @@ from psycopg import AsyncConnection
 from crashlab.clock import Time
 from crashlab.recipe import Fate
 from crashlab.trouble import Trouble
-from latch.core.actions import Found, NotFound
+from latch.core.actions import DidNotHappen, Found, NotFound, Refused
 from latch.core.events import Event
 from latch.core.money import Money, in_dollars
 from latch.core.settle import Kind
@@ -40,12 +40,18 @@ class Service:
     trouble: Trouble
     fate: Fate = "ok"
     knows_keys: bool = False  # then it pays only once for each key
+    keeps_a_no: bool = True  # and if it has said no to a key, it says it again
     requests: int = 0
+    refused: set[str | None] = field(default_factory=set[str | None])  # the keys
     arrived: list[Payment] = field(default_factory=list[Payment])  # or will arrive, if it's late
 
     async def pay(self, key: str | None, amount: Money) -> str:
         fate = await self.receive()
         diary = self.trouble.diary
+        if fate == "refused" or (self.knows_keys and key in self.refused):
+            if self.keeps_a_no:
+                self.refused.add(key)
+            return await self.reply("refused")
         if fate == "request-lost":
             diary.write("the request gets lost")
         else:
@@ -64,10 +70,18 @@ class Service:
     async def receive(self) -> Fate:
         await self.trouble.place("before sending")
         self.requests += 1
-        return self.fate if self.requests == 1 else "ok"
+        fate = self.fate if self.requests == 1 else "ok"
+        if fate == "not-sent":
+            self.trouble.diary.write("there's no connection, so nothing is sent")
+            raise DidNotHappen("No connection")
+        return fate
 
     async def reply(self, fate: Fate) -> str:
+        if fate == "refused":
+            self.trouble.diary.write("the service says no")
         await self.trouble.place("after sending")
+        if fate == "refused":
+            raise Refused("No")
         if fate != "ok":
             self.trouble.diary.write("no reply comes")
             raise Silence("No reply")

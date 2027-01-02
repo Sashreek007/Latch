@@ -1,4 +1,4 @@
-"""Eight planted bugs. Each one breaks the promise that it should, and only while it's there."""
+"""Nine planted bugs. Each one breaks the promise that it should, and only while it's there."""
 
 from collections.abc import AsyncIterator
 
@@ -48,6 +48,7 @@ async def both(
         ("B3", Case("blind", "late"), {ONE}),
         ("B4", Case("lookup", "late"), {ONE}),
         ("B5", Case("blind", "reply-lost"), {ONE}),
+        ("B9", Case("keyed", twist="twice"), {TWO}),
         ("B8", Case("keyed", twist="changed"), {FIVE}),
         ("B8", Case("blind", twist="changed"), {FIVE}),
     ],
@@ -100,6 +101,12 @@ async def test_a_bug_alone_does_nothing(workers: tuple[AsyncConnection, ...]) ->
         assert broken(await Play(Case("keyed"), first, second, bug=bug).play()) == {}, bug
 
 
+def test_each_promise_has_a_bug_that_breaks_it() -> None:
+    """Otherwise nobody knows if its check can find anything."""
+    first_words = {word for bug in BUGS.values() for word in bug.noticed}
+    assert all(any(name.startswith(word) for word in first_words) for name in PROMISES)
+
+
 @pytest.mark.parametrize("bug", BUGS)
 def test_latch_is_healthy_again_afterwards(bug: str) -> None:
     def parts() -> list[dict[str, object]]:
@@ -138,8 +145,8 @@ def test_the_command_says_which_bug_nobody_noticed(monkeypatch: pytest.MonkeyPat
     missed: list[str] = []
     outcome = CliRunner().invoke(app, ["bugs"])
     assert outcome.exit_code == 0
-    assert outcome.output.count("1 of 1 cases broken") == 8
-    assert outcome.output.endswith("All eight bugs are noticed.\n")
+    assert outcome.output.count("1 of 1 cases broken") == 9
+    assert outcome.output.endswith("All 9 bugs are noticed.\n")
     missed += ["B6", "B8"]  # their own promise isn't broken, only another one
     outcome = CliRunner().invoke(app, ["bugs"])
     assert outcome.exit_code == 1

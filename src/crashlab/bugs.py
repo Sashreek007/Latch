@@ -1,4 +1,4 @@
-"""Eight bugs that somebody could really write. Each one breaks Latch until its `with` is over.
+"""Nine bugs that somebody could really write. Each one breaks Latch until its `with` is over.
 
 They test the lab. If it doesn't notice a bug that we know about, it wouldn't notice others either.
 """
@@ -74,21 +74,33 @@ def no_ticket_check(trouble: Trouble) -> Generator[None]:
         yield
 
 
-@contextmanager
-def new_key_for_each_try(trouble: Trouble) -> Generator[None]:
-    """So the service can't know that it's the same payment again."""
-    tries = count(1)
+def changed_keys(change: Callable[[str], str]) -> AbstractContextManager[object]:
+    """The service gets another key than it should."""
     do_outside = loop.do_outside
 
-    async def with_new_key(
+    async def with_another_key(
         turn: loop.Turn, state: RunState, action_id: str, tool: Tool, hold: Hold | None, call: Call
     ) -> None:
         if isinstance(call, partial):  # so this tool gets a key
             [key] = cast("partial[Any]", call).args
-            call = partial(cast("partial[Any]", call).func, f"{key}-{next(tries)}")
+            call = partial(cast("partial[Any]", call).func, change(key))
         await do_outside(turn, state, action_id, tool, hold, call)
 
-    with patch.object(loop, "do_outside", with_new_key):
+    return patch.object(loop, "do_outside", with_another_key)
+
+
+@contextmanager
+def new_key_for_each_try(trouble: Trouble) -> Generator[None]:
+    """So the service can't know that it's the same payment again."""
+    tries = count(1)
+    with changed_keys(lambda key: f"{key}-{next(tries)}"):
+        yield
+
+
+@contextmanager
+def one_key_for_the_run(trouble: Trouble) -> Generator[None]:
+    """So the service believes that the second payment is the first one again."""
+    with changed_keys(lambda key: key.rpartition("-")[0]):
         yield
 
 
@@ -190,6 +202,7 @@ BUGS = {
     "B6": Bug("gives money back when it's unsure", release_when_unsure, ("4,",)),
     "B7": Bug("saves the result and the money apart", save_money_later, ("the tables",)),
     "B8": Bug("a yes counts for any amount", approve_by_name, ("5,",)),
+    "B9": Bug("uses one key for the whole run", one_key_for_the_run, ("2,",)),
 }
 
 
